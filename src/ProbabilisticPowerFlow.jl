@@ -1,7 +1,8 @@
 module ProbabilisticPowerFlow
 
 using EnumX: @enumx
-using Distributions: UnivariateDistribution, Normal, cdf, product_distribution, quantile
+using Distributions: Distributions, UnivariateDistribution, ContinuousUnivariateDistribution
+using Distributions: Normal, cdf, product_distribution, quantile
 using Copulas: IndependentCopula, inverse_rosenblatt, SklarDist
 using Statistics: Statistics, mean, std
 using Random: Random, AbstractRNG, randperm
@@ -11,6 +12,7 @@ using CommonSolve: CommonSolve, solve, solve!
 include("backend_interface.jl")
 include("qoi.jl")
 include("transform.jl")
+include("marginals.jl")
 include("uncertainty.jl")
 include("temporal.jl")
 include("problem.jl")
@@ -38,6 +40,7 @@ export AbstractTransform, IdentityTransform, AffineTransform
 export GermVariable, Assignment, UncertaintyModel, germ_dim, germ_dist, targets
 export to_physical, to_physical!
 export AbstractUncertaintyModel, GermProcess, TemporalModel
+export EmpiricalMarginal
 
 # Problems, methods and results
 export PPFProblem, AbstractPPFMethod, solve

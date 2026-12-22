@@ -94,6 +94,17 @@ model_entries(m::UncertaintyModel) = [
     "dependence: $(copula_label(m.dependence))",
 ]
 
+Base.show(io::IO, d::EmpiricalMarginal) = print(
+    io,
+    "EmpiricalMarginal(",
+    length(d.sorted),
+    " values from ",
+    minimum(d),
+    " to ",
+    maximum(d),
+    ")",
+)
+
 Base.show(io::IO, p::GermProcess) =
     print(io, "GermProcess(", repr(p.id), ", ", length(p.dists), " timesteps)")
 

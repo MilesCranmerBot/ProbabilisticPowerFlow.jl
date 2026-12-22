@@ -6,6 +6,9 @@ A named random quantity of the germ over a horizon of timesteps, the counterpart
 [`GermVariable`](@ref) in a [`TemporalModel`](@ref). `dists` holds one marginal
 distribution per timestep. The second form uses the same marginal at all `T` timesteps.
 
+The marginals say how large the quantity can be at each timestep. How the timesteps depend on
+each other is set by `time` in the `TemporalModel`.
+
 A timestep without uncertainty, such as solar power at night, can use `Dirac(0.0)`.
 """
 struct GermProcess{D <: UnivariateDistribution}
