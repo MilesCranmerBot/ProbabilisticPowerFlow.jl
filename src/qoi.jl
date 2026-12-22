@@ -61,6 +61,16 @@ struct GeneratorReactivePower <: AbstractQoI
 end
 
 """
+    ShuntSusceptance(shunt)
+
+Susceptance of shunt `shunt`, in per unit. For a [`SwitchedShunt`](@ref) this is the step it
+ended on, so the share of samples at a step estimates how often that step is used.
+"""
+struct ShuntSusceptance <: AbstractQoI
+    shunt::Int
+end
+
+"""
     ViolationEvent(qoi, lo, hi)
 
 Indicator QoI: 1.0 when `qoi` falls outside `[lo, hi]`, 0.0 otherwise.

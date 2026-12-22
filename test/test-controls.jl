@@ -424,7 +424,6 @@ end
 
     b = backend(data, 1, 2)
     @test length(b.controls) == 2
-    @test_throws "cannot solve a SwitchedShunt yet" init_state(b, ComponentRef[])
 
     @test_throws "does not exist" backend(data, 3)
     @test_throws "more than one SwitchedShunt" backend(data, 1, 1)
@@ -516,5 +515,108 @@ end
         @test Matrix(J) ≈ finite_difference(sys, x) rtol = 1.0e-7
         @test J.colptr == plain.jac_prototype.colptr
         @test J.rowval == plain.jac_prototype.rowval
+    end
+end
+
+@testitem "A switched shunt ends on the nearest step" tags = [:integration, :powermodels] setup =
+    [PMCase5, LimitedCase5, ShuntCase5] begin
+    using NonlinearSolve: TrustRegion
+    steps = [-0.5, -0.2, 0.0, 0.3, 0.4]
+
+    # The susceptance that holds vset at bus 4, from a generator that holds it there
+    function needed_susceptance(vset)
+        data = shunt_case5(0.0)
+        gen = Dict("index" => 3, "gen_bus" => 4, "pg" => 0.0, "qg" => 0.0)
+        data["gen"]["3"] = merge(data["gen"]["1"], gen)
+        data["bus"]["4"]["bus_type"] = 2
+        data["bus"]["4"]["vm"] = vset
+        return PowerModels.compute_ac_pf(data)["solution"]["gen"]["3"]["qg"] / vset^2
+    end
+
+    # reached inside the range, and out of reach at both ends
+    for vset in (1.0, 1.01, 1.02, 1.025, 0.9, 1.1)
+        needed = needed_susceptance(vset)
+        step = argmin(s -> abs(s - needed), steps)
+        expected = solution(PowerModelsBackend(shunt_case5(step)))
+
+        for alg in (PowerModels.NativeNewton(), TrustRegion())
+            # the susceptance of 0.7 in the network data is ignored
+            controls = [SwitchedShunt(1; steps, vset)]
+            b = PowerModelsBackend(shunt_case5(0.7); controls, alg)
+            state = solved(b)
+            @test extract(state, b, ShuntSusceptance(1)) == step
+            @test values_of(state, b) ≈ expected atol = 1.0e-7
+        end
+    end
+
+    # a shunt that is not switched keeps its own susceptance
+    plain = PowerModelsBackend(shunt_case5(0.7))
+    @test extract(solved(plain), plain, ShuntSusceptance(1)) == 0.7
+    @test_throws "does not exist" extract(solved(plain), plain, ShuntSusceptance(2))
+end
+
+@testitem "A switched shunt works next to a generator at its limit" tags =
+    [:integration, :powermodels] setup = [PMCase5, LimitedCase5, ShuntCase5] begin
+    steps = [0.0, 0.2, 0.4]
+    function limited(bs)
+        data = shunt_case5(bs)
+        gen = data["gen"][string(gen_at(data, 2))]
+        gen["qmin"], gen["qmax"] = -0.3, 0.0
+        return data
+    end
+    data = limited(0.0)
+    g = gen_at(data, 2)
+    controls = [ReactiveLimits(g), SwitchedShunt(1; steps, vset = 1.02)]
+    b = PowerModelsBackend(data; controls)
+    state = solved(b)
+    step = extract(state, b, ShuntSusceptance(1))
+    @test step in steps
+
+    fixed = limited(step)
+    expected = solution(PowerModelsBackend(fixed; controls = [ReactiveLimits(g)]))
+    @test values_of(state, b) ≈ expected atol = 1.0e-7
+end
+
+@testitem "Switched shunts give the same samples for any warm start and scheduler" tags =
+    [:integration, :powermodels] setup = [PMCase5, LimitedCase5, ShuntCase5] begin
+    using Distributions: Uniform
+    using OhMyThreads: DynamicScheduler
+    using Random: Xoshiro
+
+    data = shunt_case5(0.0)
+    controls = [SwitchedShunt(1; steps = [-0.4, -0.2, 0.0, 0.2, 0.4], vset = 1.01)]
+    b = PowerModelsBackend(data; controls)
+    load = ComponentRef(ComponentField.Pd, load_at(data, 5))
+    model = UncertaintyModel([GermVariable("p", Uniform(0, 2))], [Assignment("p", load)])
+    prob = PPFProblem(b, model, [ShuntSusceptance(1), VoltageMagnitude(4)])
+    run(; kwargs...) = solve(prob, MonteCarlo(n = 300); rng = Xoshiro(1), kwargs...)
+
+    cold = run()
+    @test isempty(cold.failures)
+    @test length(unique(qoi_samples(cold, ShuntSusceptance(1)))) >= 3
+    @test run(scheduler = DynamicScheduler()).samples == cold.samples
+    @test run(warmstart = :chain).samples ≈ cold.samples atol = 1.0e-7
+
+    # a state is usable again after a solve that diverges
+    state = init_state(b, [load])
+    set_injections!(state, b, [50.0])
+    @test !solve!(state, b).converged
+    set_injections!(state, b, [0.6])
+    @test solve!(state, b).converged
+    @test values_of(state, b) ≈ solution(b, [load], [0.6]) atol = 1.0e-7
+end
+
+# Starting at the setpoint makes most solves fail on a network with a stiff bus
+@testitem "A shunt bus starts at the same voltage as without the control" tags =
+    [:integration, :powermodels] setup = [PMCase5, ShuntCase5] begin
+    ext = Base.get_extension(ProbabilisticPowerFlow, :PPFPowerModelsExt)
+    data = shunt_case5(0.0)
+    plain = init_state(PowerModelsBackend(data), ComponentRef[])
+
+    for vset in (0.9, 1.0, 1.08), steps in ([-1.0, 0.0], [0.0, 0.5], [0.2, 0.4])
+        controls = [SwitchedShunt(1; steps, vset)]
+        state = init_state(PowerModelsBackend(data; controls), ComponentRef[])
+        start = ext.slot_voltages!(similar(state.cold_start), state.cold_start, state.terms)
+        @test start ≈ plain.cold_start
     end
 end

@@ -39,7 +39,7 @@ export AbstractControlMethod, NormalMap
 # Quantities of interest
 export AbstractQoI, VoltageMagnitude, VoltageAngle
 export BranchActivePower, BranchReactivePower, GeneratorReactivePower
-export ViolationEvent, OverHorizon
+export ShuntSusceptance, ViolationEvent, OverHorizon
 
 # Uncertainty models
 export AbstractTransform, IdentityTransform, AffineTransform

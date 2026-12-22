@@ -62,8 +62,11 @@ Solves the controls inside the Newton iterations of the power flow, without an o
 
 `scale` is the voltage change in per unit for each per unit that a device falls short at its
 limit. It changes the path of the solver and not the solution. With `nothing` the backend
-picks a scale for each bus. A scale far above that can keep a solver without a line search from
-converging.
+picks a scale for each bus.
+
+Use a solver with a line search, such as the default `NativeNewton`, or `RobustMultiNewton` from
+NonlinearSolve.jl. A plain Newton method can jump between the two ends of the range of a device
+and never converge.
 """
 struct NormalMap <: AbstractControlMethod
     scale::Union{Nothing, Float64}
