@@ -73,13 +73,8 @@ function Base.show(io::IO, a::Assignment)
     return nothing
 end
 
-function dependence_label(m::UncertaintyModel)
-    c = m.dependence
-    if c === nothing
-        return "none"
-    end
-    return "$(nameof(typeof(c)))(d = $(length(c)))"
-end
+copula_label(::Nothing) = "none"
+copula_label(c) = "$(nameof(typeof(c)))(d = $(length(c)))"
 
 Base.show(io::IO, m::UncertaintyModel) = print(
     io,
@@ -96,7 +91,7 @@ Base.show(io::IO, ::MIME"text/plain", m::UncertaintyModel) =
 model_entries(m::UncertaintyModel) = [
     "germ variables: $(germ_dim(m))" => listing(m.variables, v -> "$(v.id): $(v.dist)"),
     "assignments: $(length(m.assignments))" => listing(m.assignments),
-    "dependence: $(dependence_label(m))",
+    "dependence: $(copula_label(m.dependence))",
 ]
 
 network_counts(data::AbstractDict) = [

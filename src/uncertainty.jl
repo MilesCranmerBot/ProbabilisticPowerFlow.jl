@@ -74,56 +74,64 @@ struct UncertaintyModel{C, V <: AbstractVector{<:GermVariable}, A <: AbstractVec
             assignments::AbstractVector{<:Assignment},
             dependence::C,
         ) where {C}
-        ids = getfield.(variables, :id)
-        if length(unique(ids)) != length(ids)
-            throw(ArgumentError("duplicate germ variable ids: $(ids)"))
-        end
-
-        # build the mapping from assignment order to germ variable order
-        index = Dict(id => k for (k, id) in enumerate(ids))
-        varindex = map(enumerate(assignments)) do (j, a)
-            k = get(index, a.variable, 0)
-            if k == 0
-                throw(
-                    ArgumentError(
-                        "assignment $(j) references undeclared germ variable " *
-                            "$(repr(a.variable))",
-                    ),
-                )
-            end
-            return k
-        end
-
-        # check that we have no floating variables (variable without an assignment)
-        referenced = falses(length(variables))
-        referenced[varindex] .= true
-        if !all(referenced)
-            throw(
-                ArgumentError(
-                    "germ variables referenced by no assignment: $(ids[.!referenced])",
-                ),
-            )
-        end
-
-        # without a copula there is a single germ variable
-        d = 1
-        if dependence !== nothing
-            d = length(dependence)
-        end
-        if d != length(variables)
-            throw(
-                ArgumentError(
-                    "dependence dimension $(d) does not match the number of germ " *
-                        "variables $(length(variables))",
-                ),
-            )
-        end
+        varindex = assignment_index(getfield.(variables, :id), assignments)
+        check_dependence("dependence", dependence, length(variables), "germ variables")
 
         # collect keeps a concrete element type when the inputs are homogeneous
         vars = collect(variables)
         assigns = collect(assignments)
         return new{C, typeof(vars), typeof(assigns)}(vars, assigns, dependence, varindex)
     end
+end
+
+# The position in `ids` that each assignment reads. Every id must be unique and referenced.
+function assignment_index(ids::AbstractVector{String}, assignments::AbstractVector{<:Assignment})
+    if length(unique(ids)) != length(ids)
+        throw(ArgumentError("duplicate germ variable ids: $(ids)"))
+    end
+
+    # build the mapping from assignment order to germ variable order
+    index = Dict(id => k for (k, id) in enumerate(ids))
+    varindex = map(enumerate(assignments)) do (j, a)
+        k = get(index, a.variable, 0)
+        if k == 0
+            throw(
+                ArgumentError(
+                    "assignment $(j) references undeclared germ variable " *
+                        "$(repr(a.variable))",
+                ),
+            )
+        end
+        return k
+    end
+
+    # check that we have no floating variables (variable without an assignment)
+    referenced = falses(length(ids))
+    referenced[varindex] .= true
+    if !all(referenced)
+        throw(
+            ArgumentError(
+                "germ variables referenced by no assignment: $(ids[.!referenced])",
+            ),
+        )
+    end
+    return varindex
+end
+
+# A dimension of one has no copula, its dependence is `nothing`.
+function check_dependence(name::AbstractString, dependence, n::Integer, what::AbstractString)
+    d = 1
+    if dependence !== nothing
+        d = length(dependence)
+    end
+    if d != n
+        throw(
+            ArgumentError(
+                "$(name) dimension $(d) does not match the number of $(what) $(n)",
+            ),
+        )
+    end
+    return nothing
 end
 
 UncertaintyModel(
