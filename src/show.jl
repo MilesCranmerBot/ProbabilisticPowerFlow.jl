@@ -231,10 +231,14 @@ function Base.show(io::IO, ::MIME"text/plain", r::PPFResult)
 end
 
 function timestep_summary(r::PPFResult)
+    entries = String[]
     if r.timesteps > 1
-        return ["timesteps per sample: $(r.timesteps)"]
+        push!(entries, "timesteps per sample: $(r.timesteps)")
     end
-    return String[]
+    if r.paths !== nothing
+        push!(entries, "paths: stored for $(size(r.paths, 3)) quantities")
+    end
+    return entries
 end
 
 function failure_summary(r::PPFResult)

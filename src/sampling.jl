@@ -20,6 +20,8 @@ Estimate the QoIs of `prob` with `method`. One call runs many deterministic
     first timestep of a sample is always cold, and `:sorted` is not available.
   - `scheduler`: an OhMyThreads.jl scheduler to solve in parallel, `nothing` to solve one
     sample at a time.
+  - `paths`: only for a [`TemporalModel`](@ref). `true` also stores the value at every
+    timestep, read with [`qoi_paths`](@ref). The default is `false`.
 
 This is a method of `CommonSolve.solve`, the interface function shared by the SciML
 ecosystem, so loading this package next to NonlinearSolve.jl gives one `solve` and no
@@ -57,10 +59,11 @@ function solve_samples(
 end
 
 """
-    solve_samples(prob::PPFProblem{<:Any, <:TemporalModel}, method, U; warmstart = :off, scheduler = nothing)
+    solve_samples(prob::PPFProblem{<:Any, <:TemporalModel}, method, U; warmstart = :off, scheduler = nothing, paths = false)
 
 Solve `T` power flows per column of `U`, one for each timestep. A sample ends at the first
-timestep that diverges, and [`FailedSample`](@ref) records which one that was.
+timestep that diverges, and [`FailedSample`](@ref) records which one that was. `paths = true`
+stores the values at every timestep of the converged samples.
 """
 function solve_samples(
         prob::PPFProblem{<:AbstractPFBackend, <:TemporalModel},
@@ -68,6 +71,7 @@ function solve_samples(
         U::AbstractMatrix{<:Real};
         warmstart::Symbol = :off,
         scheduler = nothing,
+        paths::Bool = false,
     )
     (; backend, model, qois) = prob
     check_germ_rows(model, U)
@@ -77,11 +81,14 @@ function solve_samples(
     n = size(U, 2)
     values = Matrix{Float64}(undef, length(qois), n)
     converged = fill(false, n)
+    stored = path_storage(paths, model.timesteps, n, length(path_quantities(qois)))
 
     failures = solve_blocks(scheduler, collect(1:n)) do block
-        solve_horizon_block!(values, converged, prob, U, block, warmstart == :chain)
+        solve_horizon_block!(values, converged, stored, prob, U, block, warmstart == :chain)
     end
-    return sampling_result(method, qois, values, converged, failures, model.timesteps)
+    return sampling_result(
+        method, qois, values, converged, failures, model.timesteps, stored,
+    )
 end
 
 """
@@ -141,6 +148,7 @@ end
 function solve_horizon_block!(
         values::Matrix{Float64},
         converged::Vector{Bool},
+        paths::Union{Nothing, Array{Float64, 3}},
         prob::PPFProblem,
         U::AbstractMatrix{<:Real},
         block,
@@ -148,19 +156,24 @@ function solve_horizon_block!(
     )
     (; backend, model, qois) = prob
     T = model.timesteps
+    quantities = path_quantities(qois)
+    columns = [findfirst(==(timestep_qoi(q)), quantities) for q in qois]
+
     state = init_state(backend, targets(model))
     x = Matrix{Float64}(undef, length(model.assignments), T)
     germ = Matrix{Float64}(undef, length(model.processes), T)
-    y = Matrix{Float64}(undef, length(qois), T)
+    y = Matrix{Float64}(undef, T, length(quantities))
     failures = FailedSample[]
 
     for i in block
         to_physical!(x, model, view(U, :, i), germ)
-        stopped = solve_horizon!(y, state, prob, x, chained)
+        stopped = solve_horizon!(y, state, backend, quantities, x, chained)
         if stopped === nothing
+            # each QoI gets its own copy, so its function may change the values
             for (k, q) in enumerate(qois)
-                values[k, i] = reduce_horizon(q, view(y, k, :))
+                values[k, i] = reduce_horizon(q, y[:, columns[k]])
             end
+            store_path!(paths, i, y)
             converged[i] = true
         else
             t, info = stopped
@@ -171,28 +184,42 @@ function solve_horizon_block!(
     return failures
 end
 
-"""
-    solve_horizon!(y, state, prob, x, chained)
+function path_storage(paths::Bool, T::Int, n::Int, n_quantities::Int)
+    if paths
+        return Array{Float64}(undef, T, n, n_quantities)
+    end
+    return nothing
+end
 
-Solve the injection path `x`, one column per timestep, and write the quantity behind QoI `k`
-at timestep `t` to `y[k, t]`. Returns `nothing` when every timestep converges. Otherwise it
-stops at the first one that diverges and returns that timestep and its [`SolveInfo`](@ref).
+store_path!(::Nothing, i, y) = nothing
+
+function store_path!(paths::Array{Float64, 3}, i, y)
+    paths[:, i, :] = y
+    return nothing
+end
+
+"""
+    solve_horizon!(y, state, backend, quantities, x, chained)
+
+Solve the injection path `x`, one column per timestep, and write quantity `k` at timestep
+`t` to `y[t, k]`. Returns `nothing` when every timestep converges. Otherwise it stops at the
+first one that diverges and returns that timestep and its [`SolveInfo`](@ref).
 """
 function solve_horizon!(
         y::Matrix{Float64},
         state,
-        prob::PPFProblem,
+        backend::AbstractPFBackend,
+        quantities::Vector{AbstractQoI},
         x::Matrix{Float64},
         chained::Bool,
     )
-    (; backend, qois) = prob
     for t in axes(x, 2)
         info = solve_injections!(state, backend, view(x, :, t), chained && t > 1)
         if !info.converged
             return t, info
         end
-        for (k, q) in enumerate(qois)
-            y[k, t] = extract(state, backend, timestep_qoi(q))
+        for (k, q) in enumerate(quantities)
+            y[t, k] = extract(state, backend, q)
         end
     end
     return nothing

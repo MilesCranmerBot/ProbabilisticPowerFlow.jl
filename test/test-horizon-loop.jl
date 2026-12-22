@@ -206,6 +206,10 @@ end
     @test run(scheduler = DynamicScheduler()).samples == cold.samples
     @test run(scheduler = DynamicScheduler(), warmstart = :chain).samples == chained.samples
 
+    stored = run(scheduler = DynamicScheduler(), paths = true)
+    @test stored.paths == run(paths = true).paths
+    @test vec(minimum(qoi_paths(stored, v); dims = 1)) == qoi_samples(cold, lowest)
+
     # the first sample matches power flows solved by hand
     x = to_physical(model, rand(Xoshiro(5), germ_dim(model), 60)[:, 1])
     state = init_state(prob.backend, targets(model))
@@ -215,4 +219,56 @@ end
         return extract(state, prob.backend, v)
     end
     @test first(qoi_samples(cold, lowest)) ≈ minimum(voltages)
+end
+
+@testitem "Paths are stored on request" setup = [PathBackend] tags = [:unit, :fast] begin
+    over = ViolationEvent(Y, -Inf, 9.0)
+    lowest = OverHorizon(minimum, Y)
+    share = OverHorizon(mean, over)
+    prob = path_problem([HIGHEST, lowest, share])
+    r = solve(prob, MonteCarlo(n = 30); rng = Xoshiro(6), paths = true)
+
+    # HIGHEST and lowest read the same quantity, so it is stored once
+    @test size(r.paths) == (T, 30, 2)
+    @test size(qoi_paths(r, Y)) == (T, 30)
+
+    U = rand(Xoshiro(6), germ_dim(prob.model), 30)
+    x = to_physical(prob.model, U[:, 7])
+    @test qoi_paths(r, Y)[:, 7] == vec(sum(x; dims = 1))
+
+    @test maximum.(eachcol(qoi_paths(r, Y))) == qoi_samples(r, HIGHEST)
+    @test minimum.(eachcol(qoi_paths(r, Y))) == qoi_samples(r, lowest)
+    @test mean.(eachcol(qoi_paths(r, over))) == qoi_samples(r, share)
+
+    # an event that was not requested follows from its quantity
+    @test qoi_paths(r, ViolationEvent(Y, -Inf, 8.0)) == (qoi_paths(r, Y) .> 8.0)
+
+    @test_throws "ask for the path of VoltageMagnitude(1)" qoi_paths(r, HIGHEST)
+    @test_throws ArgumentError qoi_paths(r, VoltageMagnitude(2))
+    @test occursin("paths: stored for 2 quantities", sprint(show, MIME"text/plain"(), r))
+
+    plain = solve(prob, MonteCarlo(n = 30); rng = Xoshiro(6))
+    @test plain.samples == r.samples
+    @test plain.paths === nothing
+    @test_throws "paths = true" qoi_paths(plain, Y)
+end
+
+@testitem "Paths leave out the diverged samples" setup = [PathBackend] tags =
+    [:unit, :fast] begin
+    prob = path_problem([HIGHEST]; backend = SumBackend(x -> sum(x) > 10.0))
+    r = solve(prob, MonteCarlo(n = 60); rng = Xoshiro(3), paths = true)
+
+    @test 0 < n_converged(r) < 60
+    @test size(qoi_paths(r, Y)) == (T, n_converged(r))
+    @test maximum.(eachcol(qoi_paths(r, Y))) == qoi_samples(r, HIGHEST)
+end
+
+@testitem "A reducing function that changes its input affects no other QoI" setup =
+    [PathBackend] tags = [:unit, :fast] begin
+    first_value = OverHorizon(first, Y)
+    zeroed = OverHorizon(y -> sum(fill!(y, 0.0)), Y)
+    r = solve(path_problem([zeroed, first_value]), MonteCarlo(n = 5); rng = Xoshiro(1), paths = true)
+
+    @test qoi_samples(r, first_value) == qoi_paths(r, Y)[1, :]
+    @test !any(iszero, qoi_paths(r, Y))
 end

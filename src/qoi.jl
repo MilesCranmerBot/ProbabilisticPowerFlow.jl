@@ -127,6 +127,15 @@ timestep_qoi(q::OverHorizon) = q.qoi
 timestep_qoi(v::ViolationEvent) = timestep_qoi(v.qoi)
 
 """
+    path_quantities(qois)
+
+The quantities to extract at each timestep for `qois` that cover the horizon. QoIs that
+reduce the same quantity share one entry.
+"""
+path_quantities(qois::Vector{AbstractQoI}) =
+    unique(AbstractQoI[timestep_qoi(q) for q in qois])
+
+"""
     reduce_horizon(q, values)
 
 The value of `q` over the horizon, from the `values` of `timestep_qoi(q)` at each timestep.
