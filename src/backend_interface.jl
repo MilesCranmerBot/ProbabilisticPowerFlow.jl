@@ -194,8 +194,8 @@ says how they are solved. The controls are checked against the network data on c
 When one generator at a bus has reactive limits, every active generator at that bus needs them.
 
 Only quantities `Pd` and `Qd` on loads and `Pg` on generators can be assigned. Anything
-else is rejected by [`init_state`](@ref). This includes `Qd` at a PV bus, and any
-assignment at the slack bus.
+else is rejected by [`init_state`](@ref). This includes any assignment at the slack bus, and
+`Qd` at a PV bus unless its generators have [`ReactiveLimits`](@ref).
 
 ```julia
 using ProbabilisticPowerFlow, PowerModels

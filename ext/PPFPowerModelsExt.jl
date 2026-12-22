@@ -201,6 +201,16 @@ function release_limited_buses!(pf_data, terms)
     return pf_data
 end
 
+# Starts each limited bus at the reactive output in the network data, or at the nearest limit.
+function start_slots!(x0, pf_data, terms)
+    for t in terms
+        bus = pf_data.am.idx_to_bus[(t.slot + 1) ÷ 2]
+        q = sum(gen["qg"] for gen in pf_data.bus_gens[bus])
+        x0[t.slot] = t.scale * clamp(q, t.qmin, t.qmax)
+    end
+    return x0
+end
+
 # Copies x to v and replaces the unknown of each limited bus by its voltage.
 function slot_voltages!(v, x, terms)
     copyto!(v, x)
@@ -280,6 +290,7 @@ mutable struct PMState{S, C, D}
     net_base::Vector{Float64}
     cold_start::Vector{Float64}
     slot_rows::Vector{Tuple{Int, Bool, Float64}}
+    limits::Vector{LimitTerm}
     solved::Bool
     flows::Union{Nothing, Dict{String, Any}}
     last_solution::Vector{Float64}
@@ -292,7 +303,7 @@ function slot_sign(field::ComponentField.T)
     return is_p, sign
 end
 
-function resolve_slot(work::Dict{String, Any}, ref::ComponentRef)
+function resolve_slot(work::Dict{String, Any}, ref::ComponentRef, limited_buses)
     if ref.field === ComponentField.Pd || ref.field === ComponentField.Qd
         table, buskey, statuskey = "load", "load_bus", "status"
     elseif ref.field === ComponentField.Pg
@@ -328,11 +339,12 @@ function resolve_slot(work::Dict{String, Any}, ref::ComponentRef)
                 "the network, so the value would be silently ignored.",
         ),
     )
-    if ref.field === ComponentField.Qd && is_pv_bus(bus)
+    if ref.field === ComponentField.Qd && is_pv_bus(bus) && !(busid in limited_buses)
         throw(
             ArgumentError(
                 "cannot assign reactive load at PV bus $(busid). The voltage setpoint " *
-                    "absorbs it, so the value would be silently ignored.",
+                    "absorbs it, so the value would be silently ignored. It is " *
+                    "allowed when the generators at the bus have ReactiveLimits.",
             ),
         )
     end
@@ -346,11 +358,12 @@ field_key(f::ComponentField.T) =
 # Maps each assignment to its slot in the solver's parameter vector: the internal bus
 # index, whether it is active or reactive, and its sign. Also returns each assigned
 # component's original value, which fixed_injections needs.
-function map_slots(work, pf_data, refs)
+function map_slots(work, pf_data, refs, limits)
+    limited_buses = Set(pf_data.am.idx_to_bus[(t.slot + 1) ÷ 2] for t in limits)
     slot_rows = Vector{Tuple{Int, Bool, Float64}}(undef, length(refs))
     originals = Vector{Float64}(undef, length(refs))
     for (j, ref) in enumerate(refs)
-        busid, originals[j] = resolve_slot(work, ref)
+        busid, originals[j] = resolve_slot(work, ref, limited_buses)
         is_p, sign = slot_sign(ref.field)
         slot_rows[j] = (pf_data.am.bus_to_idx[busid], is_p, sign)
     end
@@ -374,17 +387,19 @@ function fixed_injections(p0, slot_rows, originals)
 end
 
 function PPF.init_state(b::PowerModelsBackend, refs::AbstractVector{ComponentRef})
-    # controls are checked but not solved yet, and ignoring them would give wrong results
-    if !isempty(b.controls)
-        throw(ArgumentError("PowerModelsBackend cannot solve controls yet"))
-    end
     work = deepcopy(b.data)
 
     # write injections into the parameter vector
     pf_data = PM.instantiate_pf_data(work)
+    limits = limit_terms(work, pf_data, b.controls, b.control_method)
+    release_limited_buses!(pf_data, limits)
     sys = PM.build_pf_system(pf_data)
+    if !isempty(limits)
+        start_slots!(sys.x0, pf_data, limits)
+        sys = controlled_system(sys, limits)
+    end
 
-    slot_rows, originals = map_slots(work, pf_data, refs)
+    slot_rows, originals = map_slots(work, pf_data, refs, limits)
     net_base = fixed_injections(sys.p0, slot_rows, originals)
     cache = PM._init_nl(sys, b.alg; b.solver_kwargs...)
 
@@ -396,6 +411,7 @@ function PPF.init_state(b::PowerModelsBackend, refs::AbstractVector{ComponentRef
         net_base,
         copy(sys.x0),   # cold_start
         slot_rows,
+        limits,
         false,
         nothing,
         copy(sys.x0),   # last_solution, only read once has_solution is true
@@ -442,7 +458,8 @@ function PPF.set_injections!(
     return state
 end
 
-# PQ buses read vm and va from the solution vector
+# x holds the solution, with a voltage at each limited bus
+# PQ buses and limited buses read vm and va from it
 # PV buses read va only and keep their setpoint magnitude
 # the slack keeps both its setpoint and a zero angle
 function write_solution!(state::PMState, x::AbstractVector{Float64})
@@ -486,10 +503,11 @@ function PPF.solve!(state::PMState, b::PowerModelsBackend; warmstart = nothing)
 
         sol = PM._solve_nl!(state.cache, state.sys, b.alg; b.solver_kwargs...)
         if sol.converged
-            # sol.x is the converged solver state, voltages and PV and slack unknowns
+            # sol.x is the converged solver state, voltages and PV and slack unknowns. It is
+            # kept as it is for warm starts, and limited buses are read as voltages
             copyto!(state.last_solution, sol.x)
             state.has_solution = true
-            write_solution!(state, sol.x)
+            write_solution!(state, slot_voltages!(similar(sol.x), sol.x, state.limits))
         end
         SolveInfo(sol.converged, sol.iterations, sol.residual_norm)
     catch err

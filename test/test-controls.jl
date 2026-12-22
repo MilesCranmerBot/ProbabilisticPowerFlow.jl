@@ -86,9 +86,6 @@ end
     # equal limits fix the output
     data["gen"][string(g)]["qmin"] = data["gen"][string(g)]["qmax"]
     @test PowerModelsBackend(data; controls = [ReactiveLimits(g)]) isa PowerModelsBackend
-
-    # ignoring the controls would give wrong results
-    @test_throws "cannot solve controls yet" init_state(b, ComponentRef[])
 end
 
 @testitem "The backend rejects reactive limits it cannot honour" tags =
@@ -226,5 +223,118 @@ end
             @test J.colptr == plain.jac_prototype.colptr
             @test J.rowval == plain.jac_prototype.rowval
         end
+    end
+end
+
+@testsnippet LimitedCase5 begin
+    # case5 with the reactive limits of the generator at bus 2
+    function limited_case5(qmin, qmax)
+        data = pm_case5()
+        gen = data["gen"][string(gen_at(data, 2))]
+        gen["qmin"], gen["qmax"] = qmin, qmax
+        return data
+    end
+
+    limits(data) = [ReactiveLimits(gen_at(data, 2))]
+
+    function solved(b::PowerModelsBackend, refs = ComponentRef[], x = Float64[]; kwargs...)
+        state = init_state(b, refs)
+        set_injections!(state, b, x)
+        info = solve!(state, b; kwargs...)
+        @test info.converged
+        return state
+    end
+
+    # all voltages and one branch flow
+    function values_of(state, b)
+        voltages = [extract(state, b, q(i)) for q in (VoltageMagnitude, VoltageAngle), i in 1:5]
+        return [vec(voltages); extract(state, b, BranchReactivePower(2, 3))]
+    end
+
+    solution(b, args...; kwargs...) = values_of(solved(b, args...; kwargs...), b)
+
+    # the reference: the generator at bus 2 as a load that takes -q
+    function fixed_output(data, q)
+        data = deepcopy(data)
+        gen = data["gen"][string(gen_at(data, 2))]
+        load = data["load"][string(load_at(data, 2))]
+        gen["gen_status"] = 0
+        load["pd"] -= gen["pg"]
+        load["qd"] -= q
+        data["bus"]["2"]["bus_type"] = 1
+        return PowerModelsBackend(data)
+    end
+end
+
+@testitem "A generator at its limit matches a fixed output" tags = [:integration, :powermodels] setup =
+    [PMCase5, LimitedCase5] begin
+    using NonlinearSolve: NewtonRaphson
+    vset = pm_case5()["bus"]["2"]["vm"]
+
+    # holding the setpoint takes an output of 0.15. The last case has equal limits.
+    for (qmin, qmax, q) in ((0.3, 1.0, 0.3), (-1.0, -0.2, -0.2), (-0.5, -0.5, -0.5))
+        data = limited_case5(qmin, qmax)
+        expected = solution(fixed_output(data, q))
+
+        # a scale of 1 is far above the default and needs the line search of NativeNewton
+        native = PowerModels.NativeNewton()
+        solvers = (
+            (native, nothing), (native, 1.0e-3), (native, 1.0),
+            (NewtonRaphson(), nothing), (NewtonRaphson(), 1.0e-3),
+        )
+        for (alg, scale) in solvers
+            b = PowerModelsBackend(
+                data;
+                alg,
+                controls = limits(data),
+                control_method = NormalMap(; scale),
+            )
+            @test solution(b) ≈ expected atol = 1.0e-7
+        end
+
+        # too much reactive power raises the voltage and too little lowers it
+        b = PowerModelsBackend(data; controls = limits(data))
+        v = extract(solved(b), b, VoltageMagnitude(2))
+        if q > 0.15
+            @test v > vset
+        else
+            @test v < vset
+        end
+    end
+end
+
+@testitem "A limit that is not reached changes nothing" tags = [:integration, :powermodels] setup =
+    [PMCase5, LimitedCase5] begin
+    data = limited_case5(-1.0, 1.0)
+    limited = PowerModelsBackend(data; controls = limits(data))
+    @test solution(limited) ≈ solution(PowerModelsBackend(data)) atol = 1.0e-8
+end
+
+@testitem "Reactive load can be sampled at a limited bus" tags = [:integration, :powermodels] setup =
+    [PMCase5, LimitedCase5] begin
+    data = limited_case5(-0.3, 0.5)
+    b = PowerModelsBackend(data; controls = limits(data))
+    load = load_at(data, 2)
+    refs = [ComponentRef(ComponentField.Qd, load)]
+
+    # the generator is inside its limits at -0.2 and at qmax at 1.0
+    for qd in (-0.2, 1.0)
+        changed = deepcopy(data)
+        changed["load"][string(load)]["qd"] = qd
+        expected = solution(PowerModelsBackend(changed; controls = limits(changed)))
+        @test solution(b, refs, [qd]) ≈ expected atol = 1.0e-7
+    end
+    @test_throws "ReactiveLimits" init_state(PowerModelsBackend(data), refs)
+end
+
+@testitem "A warm start across a limit gives the cold solution" tags =
+    [:integration, :powermodels] setup = [PMCase5, LimitedCase5] begin
+    data = limited_case5(-0.3, 0.5)
+    b = PowerModelsBackend(data; controls = limits(data))
+    refs = [ComponentRef(ComponentField.Qd, load_at(data, 2))]
+
+    for (from, to) in ((-0.2, 1.0), (1.0, -0.2))
+        warmstart = solved(b, refs, [from])
+        @test solution(b, refs, [to]; warmstart) ≈ solution(b, refs, [to]) atol = 1.0e-7
     end
 end
