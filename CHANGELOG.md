@@ -54,6 +54,7 @@ and this project adheres to [Semantic Versioning].
 ### Changed
 
 - `PPFProblem` rejects quantities of interest that do not match its uncertainty model.
+- Copulas.jl 1.0 or later is required.
 
 ### Fixed
 
