@@ -51,6 +51,7 @@ and this project adheres to [Semantic Versioning].
 - `ReactiveLimits` keeps the reactive power of a generator within its limits. Pass it as
   `controls` to `PowerModelsBackend`. The limits are solved inside the Newton iterations with
   `NormalMap`, without an outer loop.
+- `GeneratorReactivePower`, a quantity of interest for generators with `ReactiveLimits`.
 - Performance benchmarks in `benchmark/`, run with AirspeedVelocity.jl locally and on
   pull requests.
 

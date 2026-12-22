@@ -11,6 +11,7 @@ import ProbabilisticPowerFlow:
     VoltageAngle,
     BranchActivePower,
     BranchReactivePower,
+    GeneratorReactivePower,
     PowerModelsBackend,
     AbstractControl,
     AbstractControlMethod,
@@ -560,6 +561,23 @@ end
 function PPF.extract(s::PMState, b::PowerModelsBackend, q::BranchReactivePower)
     flow, at_from = branch_flow(s, b, q.from, q.to)
     return Float64(at_from ? flow["qf"] : flow["qt"])
+end
+
+# The output of the bus is split so that each generator uses the same fraction of its range.
+function PPF.extract(s::PMState, b::PowerModelsBackend, q::GeneratorReactivePower)
+    if !(ReactiveLimits(q.gen) in b.controls)
+        throw(ArgumentError("$(q) needs ReactiveLimits on generator $(q.gen)"))
+    end
+    gen = s.data["gen"][string(q.gen)]
+    slot = 2 * s.pf_data.am.bus_to_idx[gen["gen_bus"]] - 1
+    t = s.limits[findfirst(t -> t.slot == slot, s.limits)]
+    u = limit_values(t, s.last_solution)[1]
+    if t.qmin == t.qmax
+        return Float64(gen["qmin"])
+    end
+    fraction = (u - t.qmin) / (t.qmax - t.qmin)
+    # this form is exact at both limits
+    return Float64((1 - fraction) * gen["qmin"] + fraction * gen["qmax"])
 end
 
 function solved_label(s::PMState)

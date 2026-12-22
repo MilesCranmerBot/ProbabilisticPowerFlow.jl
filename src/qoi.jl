@@ -46,6 +46,19 @@ struct BranchReactivePower <: AbstractQoI
     to::Int
 end
 
+"""
+    GeneratorReactivePower(gen)
+
+Reactive power output of generator `gen`, in per unit. The generator needs
+[`ReactiveLimits`](@ref).
+
+At a limit the value is exactly the `qmin` or `qmax` of the network data, so the share of
+samples with that value estimates how often the generator is at its limit. Generators at one
+bus each use the same fraction of their own range.
+"""
+struct GeneratorReactivePower <: AbstractQoI
+    gen::Int
+end
 
 """
     ViolationEvent(qoi, lo, hi)

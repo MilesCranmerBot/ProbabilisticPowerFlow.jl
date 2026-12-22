@@ -338,3 +338,57 @@ end
         @test solution(b, refs, [to]; warmstart) ≈ solution(b, refs, [to]) atol = 1.0e-7
     end
 end
+
+@testitem "GeneratorReactivePower reads the output of a limited generator" tags =
+    [:integration, :powermodels] setup = [PMCase5, LimitedCase5] begin
+    function output(data, gens, g)
+        b = PowerModelsBackend(data; controls = [ReactiveLimits(i) for i in gens])
+        return extract(solved(b), b, GeneratorReactivePower(g))
+    end
+    g = gen_at(pm_case5(), 2)
+
+    # inside its limits it agrees with the power flow of PowerModels
+    data = limited_case5(-1.0, 1.0)
+    q = PowerModels.compute_ac_pf(data)["solution"]["gen"][string(g)]["qg"]
+    @test output(data, [g], g) ≈ q atol = 1.0e-8
+
+    # at a limit it is exactly the limit
+    @test output(limited_case5(0.3, 1.0), [g], g) == 0.3
+    @test output(limited_case5(-1.0, 0.1), [g], g) == 0.1
+    @test output(limited_case5(-0.5, -0.5), [g], g) == -0.5
+
+    # two generators at the bus use the same fraction of their range
+    third = Dict("index" => 3, "pg" => 0.0, "qmin" => -0.2, "qmax" => 0.6)
+    data["gen"]["3"] = merge(data["gen"][string(g)], third)
+    q2, q3 = output(data, [g, 3], g), output(data, [g, 3], 3)
+    @test q2 + q3 ≈ q atol = 1.0e-8
+    @test (q2 + 1.0) / 2.0 ≈ (q3 + 0.2) / 0.8
+
+    plain = PowerModelsBackend(data)
+    @test_throws "needs ReactiveLimits" extract(solved(plain), plain, GeneratorReactivePower(g))
+end
+
+@testitem "Monte Carlo estimates how often a generator is at its limit" tags =
+    [:integration, :powermodels] setup = [PMCase5, LimitedCase5] begin
+    using Distributions: Uniform
+    using Random: Xoshiro
+
+    # The output is 0.05 plus the load at the bus while the voltage is at its setpoint. A
+    # uniform load on [0, 1] then exceeds qmax = 0.75 with probability 0.3.
+    data = limited_case5(-1.0, 0.75)
+    b = PowerModelsBackend(data; controls = limits(data))
+    germ = [GermVariable("q", Uniform(0, 1))]
+    load = ComponentRef(ComponentField.Qd, load_at(data, 2))
+    model = UncertaintyModel(germ, [Assignment("q", load)])
+    output = GeneratorReactivePower(gen_at(data, 2))
+    prob = PPFProblem(b, model, [output, VoltageMagnitude(2)])
+
+    r = solve(prob, LatinHypercube(n = 1000); rng = Xoshiro(1))
+    at_limit = qoi_samples(r, output) .== 0.75
+    @test isempty(r.failures)
+    @test count(at_limit) / 1000 ≈ 0.3 atol = 0.002
+    @test all(qoi_samples(r, VoltageMagnitude(2))[at_limit] .< 1.04)
+
+    chained = solve(prob, LatinHypercube(n = 1000); rng = Xoshiro(1), warmstart = :chain)
+    @test chained.samples ≈ r.samples atol = 1.0e-7
+end
