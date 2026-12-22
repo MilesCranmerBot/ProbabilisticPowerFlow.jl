@@ -147,7 +147,7 @@ function check_positive(name::AbstractString, value::Integer)
     return nothing
 end
 
-function check_germ_rows(model::UncertaintyModel, U::AbstractMatrix)
+function check_germ_rows(model::AbstractUncertaintyModel, U::AbstractMatrix)
     if size(U, 1) != germ_dim(model)
         throw(
             DimensionMismatch(

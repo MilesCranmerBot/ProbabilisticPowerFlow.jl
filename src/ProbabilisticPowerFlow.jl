@@ -36,6 +36,7 @@ export BranchActivePower, BranchReactivePower, ViolationEvent
 export AbstractTransform, IdentityTransform, AffineTransform
 export GermVariable, Assignment, UncertaintyModel, germ_dim, germ_dist, targets
 export to_physical, to_physical!
+export AbstractUncertaintyModel
 
 # Problems, methods and results
 export PPFProblem, AbstractPPFMethod, solve

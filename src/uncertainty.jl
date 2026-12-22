@@ -39,6 +39,17 @@ Assignment(variable::AbstractString, target::ComponentRef) =
     Assignment(String(variable), target, IdentityTransform())
 
 """
+    AbstractUncertaintyModel
+
+The uncertainty of a [`PPFProblem`](@ref). [`UncertaintyModel`](@ref) describes a single
+snapshot.
+
+Every model has a [`germ_dim`](@ref), [`targets`](@ref) and a [`to_physical!`](@ref) that
+maps independent uniforms to injections, which is all a sampling method needs.
+"""
+abstract type AbstractUncertaintyModel end
+
+"""
     UncertaintyModel(variables, assignments, dependence)
     UncertaintyModel(variables, assignments)
 
@@ -63,7 +74,8 @@ declared germ variable, every germ variable is referenced by at least one assign
 the dependence dimension matches. Component existence in the network is the backend's
 half, enforced by [`init_state`](@ref).
 """
-struct UncertaintyModel{C, V <: AbstractVector{<:GermVariable}, A <: AbstractVector{<:Assignment}}
+struct UncertaintyModel{C, V <: AbstractVector{<:GermVariable}, A <: AbstractVector{<:Assignment}} <:
+    AbstractUncertaintyModel
     variables::V
     assignments::A
     dependence::C
