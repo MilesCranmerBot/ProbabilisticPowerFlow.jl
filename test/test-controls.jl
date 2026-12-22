@@ -285,7 +285,7 @@ end
 
 @testitem "A generator at its limit matches a fixed output" tags = [:integration, :powermodels] setup =
     [PMCase5, LimitedCase5] begin
-    using NonlinearSolve: NewtonRaphson
+    using NonlinearSolve: LiFukushimaLineSearch, NewtonRaphson
     vset = pm_case5()["bus"]["2"]["vm"]
 
     # holding the setpoint takes an output of 0.15. The last case has equal limits.
@@ -298,6 +298,7 @@ end
         solvers = (
             (native, nothing), (native, 1.0e-3), (native, 1.0),
             (NewtonRaphson(), nothing), (NewtonRaphson(), 1.0e-3),
+            (NewtonRaphson(linesearch = LiFukushimaLineSearch()), nothing),
         )
         for (alg, scale) in solvers
             b = PowerModelsBackend(

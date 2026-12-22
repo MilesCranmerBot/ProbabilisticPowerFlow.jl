@@ -64,9 +64,23 @@ Solves the controls inside the Newton iterations of the power flow, without an o
 limit. It changes the path of the solver and not the solution. With `nothing` the backend
 picks a scale for each bus.
 
-Use a solver with a line search, such as the default `NativeNewton`, or `RobustMultiNewton` from
-NonlinearSolve.jl. A plain Newton method can jump between the two ends of the range of a device
-and never converge.
+The sparsity pattern of the Jacobian does not change when a device reaches a limit. A solver from
+NonlinearSolve.jl with KLU then needs only one symbolic factorization for all samples, which makes
+it faster than the default `NativeNewton` for [`ReactiveLimits`](@ref):
+
+```julia
+using NonlinearSolve, LinearSolve
+
+alg = NewtonRaphson(
+    linsolve = KLUFactorization(check_pattern = false),
+    linesearch = LiFukushimaLineSearch(),
+)
+backend = PowerModelsBackend(data; controls, alg)
+```
+
+With a [`SwitchedShunt`](@ref) the default `NativeNewton` is the safer choice. A solver can jump
+between the two ends of the range of a device and never converge, and not every line search
+prevents that. Check the failed samples of the result when choosing another solver.
 """
 struct NormalMap <: AbstractControlMethod
     scale::Union{Nothing, Float64}
