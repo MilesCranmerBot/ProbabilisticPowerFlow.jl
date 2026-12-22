@@ -70,3 +70,52 @@ end
         @test v == vset
     end
 end
+
+@testitem "The backend accepts valid reactive limits" tags = [:integration, :powermodels] setup =
+    [PMCase5] begin
+    data = pm_case5()
+    g = gen_at(data, 2)
+
+    plain = PowerModelsBackend(data)
+    @test isempty(plain.controls)
+    @test plain.control_method === NormalMap()
+
+    b = PowerModelsBackend(data; controls = [ReactiveLimits(g)])
+    @test b.controls == [ReactiveLimits(g)]
+
+    # equal limits fix the output
+    data["gen"][string(g)]["qmin"] = data["gen"][string(g)]["qmax"]
+    @test PowerModelsBackend(data; controls = [ReactiveLimits(g)]) isa PowerModelsBackend
+
+    # ignoring the controls would give wrong results
+    @test_throws "cannot solve controls yet" init_state(b, ComponentRef[])
+end
+
+@testitem "The backend rejects reactive limits it cannot honour" tags =
+    [:integration, :powermodels] setup = [PMCase5] begin
+    data = pm_case5()
+    g = gen_at(data, 2)
+    backend(data, gens...) = PowerModelsBackend(data; controls = [ReactiveLimits(i) for i in gens])
+
+    @test_throws "does not exist" backend(data, 99)
+    @test_throws "PV bus" backend(data, gen_at(data, 1))
+    @test_throws "more than once" backend(data, g, g)
+
+    for (qmin, qmax) in ((1.0, -1.0), (-Inf, 1.0), (-1.0, Inf), (NaN, 1.0))
+        bad = deepcopy(data)
+        bad["gen"][string(g)]["qmin"] = qmin
+        bad["gen"][string(g)]["qmax"] = qmax
+        @test_throws "finite qmin <= qmax" backend(bad, g)
+    end
+
+    # a second generator at the same bus
+    two = deepcopy(data)
+    two["gen"]["3"] = merge(deepcopy(two["gen"][string(g)]), Dict("index" => 3))
+    @test_throws "generator 3 at bus 2 needs ReactiveLimits too" backend(two, g)
+    @test length(backend(two, g, 3).controls) == 2
+
+    # switched off, it needs no limits and cannot have them
+    two["gen"]["3"]["gen_status"] = 0
+    @test length(backend(two, g).controls) == 1
+    @test_throws "inactive" backend(two, g, 3)
+end

@@ -10,7 +10,11 @@ import ProbabilisticPowerFlow:
     VoltageAngle,
     BranchActivePower,
     BranchReactivePower,
-    PowerModelsBackend
+    PowerModelsBackend,
+    AbstractControl,
+    AbstractControlMethod,
+    ReactiveLimits,
+    NormalMap
 
 is_pq_bus(t::Integer) = t == 1
 is_pv_bus(t::Integer) = t == 2
@@ -22,6 +26,8 @@ function PPF.PowerModelsBackend(
         data::AbstractDict;
         alg = PM.NativeNewton(),
         solver_kwargs::NamedTuple = (;),
+        controls::AbstractVector{<:AbstractControl} = AbstractControl[],
+        control_method::AbstractControlMethod = NormalMap(),
     )
     for table in ("bus", "load", "gen", "branch")
         haskey(data, table) || throw(
@@ -62,6 +68,8 @@ function PPF.PowerModelsBackend(
         end
     end
 
+    check_controls(data, controls)
+
     # Look up branch quantitys of interest by bus pair, and record ambiguous pairs
     branch_lookup = Dict{Tuple{Int, Int}, Tuple{String, Bool}}()
     ambiguous_pairs = Set{Tuple{Int, Int}}()
@@ -79,7 +87,66 @@ function PPF.PowerModelsBackend(
     end
 
     work = Dict{String, Any}(k => v for (k, v) in deepcopy(data))
-    return PowerModelsBackend(work, alg, solver_kwargs, branch_lookup, ambiguous_pairs)
+    return PowerModelsBackend(
+        work,
+        alg,
+        solver_kwargs,
+        collect(AbstractControl, controls),
+        control_method,
+        branch_lookup,
+        ambiguous_pairs,
+    )
+end
+
+# Checks each control on its own, then the rules between controls.
+function check_controls(data::AbstractDict, controls)
+    for c in controls
+        check_control(data, c)
+    end
+    if !allunique(controls)
+        throw(ArgumentError("a control is listed more than once in $(controls)"))
+    end
+    return check_limited_buses(data, controls)
+end
+
+function check_control(data::AbstractDict, c::ReactiveLimits)
+    gen = get(data["gen"], string(c.gen), nothing)
+    if gen === nothing
+        throw(ArgumentError("$(c) refers to a generator that does not exist"))
+    end
+    if gen["gen_status"] == 0
+        throw(ArgumentError("$(c) refers to a generator that is inactive"))
+    end
+    bus = gen["gen_bus"]
+    if !is_pv_bus(data["bus"][string(bus)])
+        throw(ArgumentError("$(c) needs a generator at a PV bus, bus $(bus) is not one"))
+    end
+    qmin, qmax = gen["qmin"], gen["qmax"]
+    if !(-Inf < qmin <= qmax < Inf)
+        throw(ArgumentError("$(c) needs finite qmin <= qmax, got $(qmin) and $(qmax)"))
+    end
+    return nothing
+end
+
+# Checks that at each bus either all active generators have ReactiveLimits or none do.
+#
+# Example: generators 2 and 3 are both at bus 5, and only 2 has limits. When 2 reaches its
+# limit, 3 supplies the rest without a limit and still holds the voltage. The limit of 2 then
+# never changes the voltage, so this is an error that asks for limits on 3 too.
+function check_limited_buses(data::AbstractDict, controls)
+    limited = Set(c.gen for c in controls if c isa ReactiveLimits)
+    buses = Set(data["gen"][string(id)]["gen_bus"] for id in limited)
+    for (id, gen) in data["gen"]
+        if gen["gen_status"] != 0 && gen["gen_bus"] in buses && !(parse(Int, id) in limited)
+            throw(
+                ArgumentError(
+                    "generator $(id) at bus $(gen["gen_bus"]) needs ReactiveLimits too, " *
+                        "because another generator at that bus has them",
+                ),
+            )
+        end
+    end
+    return nothing
 end
 
 # direct dispatch on case string
@@ -193,6 +260,10 @@ function fixed_injections(p0, slot_rows, originals)
 end
 
 function PPF.init_state(b::PowerModelsBackend, refs::AbstractVector{ComponentRef})
+    # controls are checked but not solved yet, and ignoring them would give wrong results
+    if !isempty(b.controls)
+        throw(ArgumentError("PowerModelsBackend cannot solve controls yet"))
+    end
     work = deepcopy(b.data)
 
     # write injections into the parameter vector
