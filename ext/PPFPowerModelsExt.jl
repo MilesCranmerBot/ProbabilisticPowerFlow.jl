@@ -1,6 +1,7 @@
 module PPFPowerModelsExt
 
 import PowerModels as PM
+using PowerModels.SparseArrays: nonzeros, nzrange
 import ProbabilisticPowerFlow as PPF
 import ProbabilisticPowerFlow:
     ComponentRef,
@@ -226,6 +227,44 @@ function controlled_residual(f!, terms, n)
         add_control_residual!(F, x, terms)
         return nothing
     end
+end
+
+# Corrects the column of each limited bus. PowerModels fills it with derivatives in the
+# voltage, so the chain rule multiplies it by dv/dz. The output of the generators adds -du/dz
+# to the reactive balance of the bus. Dividing by the scale turns ds into dz.
+#
+# A factor of zero is stored as a zero. The sparsity pattern stays the same when a generator
+# reaches a limit.
+function add_control_jacobian!(J, x, terms)
+    for t in terms
+        _, du, _, dv = limit_values(t, x)
+        nonzeros(J)[nzrange(J, t.slot)] .*= dv / t.scale
+        J[t.slot + 1, t.slot] -= du / t.scale
+    end
+    return J
+end
+
+# Wraps the Jacobian j! of PowerModels in the same way as the residual.
+function controlled_jacobian(j!, terms, n)
+    v = Vector{Float64}(undef, n)
+    return function (J, x, p)
+        j!(J, slot_voltages!(v, x, terms), p)
+        add_control_jacobian!(J, x, terms)
+        return nothing
+    end
+end
+
+# The system that the solver sees. It has the size and sparsity pattern of the one without
+# controls.
+function controlled_system(sys, terms)
+    n = length(sys.x0)
+    return PM.PowerFlowSystem(
+        controlled_residual(sys.f!, terms, n),
+        controlled_jacobian(sys.j!, terms, n),
+        sys.x0,
+        sys.p0,
+        sys.jac_prototype,
+    )
 end
 
 """

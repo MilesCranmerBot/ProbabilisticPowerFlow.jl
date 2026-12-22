@@ -179,3 +179,52 @@ end
         end
     end
 end
+
+@testitem "The Jacobian with a limit is correct and keeps its sparsity pattern" tags =
+    [:integration, :powermodels] setup = [PMCase5] begin
+    using ProbabilisticPowerFlow: box_slot
+    ext = Base.get_extension(ProbabilisticPowerFlow, :PPFPowerModelsExt)
+
+    function finite_difference(sys, x)
+        J = zeros(length(x), length(x))
+        h = 1.0e-6
+        for k in eachindex(x)
+            up, down = copy(x), copy(x)
+            up[k] += h
+            down[k] -= h
+            F_up, F_down = similar(x), similar(x)
+            sys.f!(F_up, up, sys.p0)
+            sys.f!(F_down, down, sys.p0)
+            J[:, k] = (F_up - F_down) / 2h
+        end
+        return J
+    end
+
+    data = pm_case5()
+    g = gen_at(data, 2)
+    data["gen"][string(g)]["qmin"] = -0.4
+    data["gen"][string(g)]["qmax"] = 0.5
+    plain = PowerModels.build_pf_system(PowerModels.instantiate_pf_data(data))
+
+    for method in (NormalMap(), NormalMap(scale = 1.0e-3))
+        pf_data = PowerModels.instantiate_pf_data(data)
+        terms = ext.limit_terms(data, pf_data, [ReactiveLimits(g)], method)
+        t = only(terms)
+        ext.release_limited_buses!(pf_data, terms)
+        sys = ext.controlled_system(PowerModels.build_pf_system(pf_data), terms)
+        x = collect(1.0 .+ 0.01 .* (1:length(sys.x0)))
+
+        # one matrix for all points, as in a solve where the generator reaches a limit
+        J = copy(sys.jac_prototype)
+
+        # inside the limits, past qmin, past qmax and back inside
+        points = ((0.2, t.vset), (-0.4, t.vset + 0.05), (0.5, t.vset - 0.03), (0.2, t.vset))
+        for (q, v) in points
+            x[t.slot] = t.scale * box_slot(t.qmin, t.qmax, t.vset, t.scale, 1, v, q)
+            sys.j!(J, x, sys.p0)
+            @test Matrix(J) ≈ finite_difference(sys, x) rtol = 1.0e-7
+            @test J.colptr == plain.jac_prototype.colptr
+            @test J.rowval == plain.jac_prototype.rowval
+        end
+    end
+end
