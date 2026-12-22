@@ -192,11 +192,7 @@ end
     end
 end
 
-@testitem "The Jacobian with a limit is correct and keeps its sparsity pattern" tags =
-    [:integration, :powermodels] setup = [PMCase5] begin
-    using ProbabilisticPowerFlow: box_slot
-    ext = Base.get_extension(ProbabilisticPowerFlow, :PPFPowerModelsExt)
-
+@testsnippet FiniteDifference begin
     function finite_difference(sys, x)
         J = zeros(length(x), length(x))
         h = 1.0e-6
@@ -211,6 +207,12 @@ end
         end
         return J
     end
+end
+
+@testitem "The Jacobian with a limit is correct and keeps its sparsity pattern" tags =
+    [:integration, :powermodels] setup = [PMCase5, FiniteDifference] begin
+    using ProbabilisticPowerFlow: box_slot
+    ext = Base.get_extension(ProbabilisticPowerFlow, :PPFPowerModelsExt)
 
     data = pm_case5()
     g = gen_at(data, 2)
@@ -441,4 +443,78 @@ end
     @test_throws "inactive" backend(data, 2)
     delete!(data, "shunt")
     @test_throws "does not exist" backend(data, 1)
+end
+
+@testsnippet ShuntCase5 begin
+    # case5 with a shunt of susceptance bs at bus 4
+    function shunt_case5(bs)
+        data = pm_case5()
+        shunt = Dict("index" => 1, "shunt_bus" => 4, "gs" => 0.1, "bs" => bs, "status" => 1)
+        data["shunt"]["1"] = Dict{String, Any}(shunt)
+        return data
+    end
+end
+
+@testitem "The residual with a switched shunt matches a fixed shunt" tags =
+    [:integration, :powermodels] setup = [PMCase5, ShuntCase5] begin
+    using ProbabilisticPowerFlow: box_slot
+    ext = Base.get_extension(ProbabilisticPowerFlow, :PPFPowerModelsExt)
+    controls = [SwitchedShunt(1; steps = [-0.5, 0.0, 0.8], vset = 1.01)]
+
+    # between the ends, above the setpoint at the lowest step and below it at the highest
+    for (b, v) in ((0.3, 1.01), (-0.5, 1.06), (0.8, 0.97)), scale in (nothing, 1.0e-3)
+        fixed = PowerModels.build_pf_system(PowerModels.instantiate_pf_data(shunt_case5(b)))
+
+        # the susceptance of 0.7 in the network data has to be ignored
+        data = shunt_case5(0.7)
+        ext.remove_switched_susceptance!(data, controls)
+        pf_data = PowerModels.instantiate_pf_data(data)
+        t = only(ext.shunt_terms(data, pf_data, controls, NormalMap(; scale)))
+        sys = ext.controlled_system(PowerModels.build_pf_system(pf_data), [t])
+
+        x = collect(1.0 .+ 0.01 .* (1:length(sys.x0)))
+        z = copy(x)
+        x[t.slot] = v
+        z[t.slot] = t.scale * box_slot(t.bmin, t.bmax, t.vset, t.scale, 1, v, b)
+        expected, actual = similar(x), similar(x)
+        fixed.f!(expected, x, fixed.p0)
+        sys.f!(actual, z, sys.p0)
+        @test actual ≈ expected
+    end
+end
+
+@testitem "The Jacobian with a switched shunt and a limit is correct" tags =
+    [:integration, :powermodels] setup = [PMCase5, ShuntCase5, FiniteDifference] begin
+    using ProbabilisticPowerFlow: box_slot
+    ext = Base.get_extension(ProbabilisticPowerFlow, :PPFPowerModelsExt)
+
+    data = shunt_case5(0.0)
+    plain = PowerModels.build_pf_system(PowerModels.instantiate_pf_data(data))
+    g = gen_at(data, 2)
+    data["gen"][string(g)]["qmin"], data["gen"][string(g)]["qmax"] = -0.4, 0.5
+    controls = [ReactiveLimits(g), SwitchedShunt(1; steps = [-0.5, 0.0, 0.8], vset = 1.01)]
+
+    pf_data = PowerModels.instantiate_pf_data(data)
+    limit = only(ext.limit_terms(data, pf_data, controls, NormalMap()))
+    shunt = only(ext.shunt_terms(data, pf_data, controls, NormalMap()))
+    terms = ext.ControlTerm[limit, shunt]
+    ext.release_limited_buses!(pf_data, [limit])
+    sys = ext.controlled_system(PowerModels.build_pf_system(pf_data), terms)
+
+    x = collect(1.0 .+ 0.01 .* (1:length(sys.x0)))
+    J = copy(sys.jac_prototype)
+    set!(t, u, v) =
+        x[t.slot] = t.scale * box_slot(ext.box(t)..., t.vset, t.scale, 1, v, u)
+
+    # both devices inside their range, then at each end
+    for (q, vq) in ((0.2, limit.vset), (-0.4, 1.08), (0.5, 1.0)),
+            (b, vb) in ((0.3, 1.01), (-0.5, 1.06), (0.8, 0.97))
+
+        set!(limit, q, vq)
+        set!(shunt, b, vb)
+        sys.j!(J, x, sys.p0)
+        @test Matrix(J) ≈ finite_difference(sys, x) rtol = 1.0e-7
+        @test J.colptr == plain.jac_prototype.colptr
+        @test J.rowval == plain.jac_prototype.rowval
+    end
 end

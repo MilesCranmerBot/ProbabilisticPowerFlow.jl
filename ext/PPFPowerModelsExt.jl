@@ -199,26 +199,75 @@ struct LimitTerm
     scale::Float64
 end
 
-# The reactive output u and voltage v of the bus, with their derivatives in s.
-limit_values(t::LimitTerm, x) =
-    PPF.box_map(t.qmin, t.qmax, t.vset, t.scale, 1, x[t.slot] / t.scale)
+# One bus with a switched shunt, between its lowest and highest susceptance. The unknown in
+# `slot` is z = scale * s, as in LimitTerm.
+struct ShuntTerm
+    slot::Int
+    bmin::Float64
+    bmax::Float64
+    vset::Float64
+    scale::Float64
+end
 
-# One term per limited bus. The default scale is the inverse of the susceptance of the bus,
-# which is about how much its voltage changes per unit of reactive power.
-function limit_terms(data, pf_data, controls, method::NormalMap)
+const ControlTerm = Union{LimitTerm, ShuntTerm}
+
+box(t::LimitTerm) = (t.qmin, t.qmax)
+box(t::ShuntTerm) = (t.bmin, t.bmax)
+
+# The device value u and voltage v of the bus, with their derivatives in s. The device value
+# is the reactive output of the generators or the susceptance of the shunt.
+term_values(t::ControlTerm, x) =
+    PPF.box_map(box(t)..., t.vset, t.scale, 1, x[t.slot] / t.scale)
+
+# The reactive power the device delivers to its bus, and its derivative in s. A shunt delivers
+# u v^2, so it also changes with the voltage.
+reactive_power(::LimitTerm, u, du, v, dv) = u, du
+reactive_power(::ShuntTerm, u, du, v, dv) = u * v^2, du * v^2 + 2u * v * dv
+
+# The default scale is the inverse of the susceptance of the bus, which is about how much its
+# voltage changes per unit of reactive power.
+function term_scale(pf_data, i, method::NormalMap)
+    if method.scale === nothing
+        return 1 / abs(imag(pf_data.am.matrix[i, i]))
+    end
+    return method.scale
+end
+
+# One term per limited bus.
+function limit_terms(data, pf_data, controls, method)
     gens = [data["gen"][string(c.gen)] for c in controls if c isa ReactiveLimits]
     terms = LimitTerm[]
     for bus in unique(gen["gen_bus"] for gen in gens)
         at_bus = [gen for gen in gens if gen["gen_bus"] == bus]
         i = pf_data.am.bus_to_idx[bus]
-        if method.scale === nothing
-            scale = 1 / abs(imag(pf_data.am.matrix[i, i]))
-        else
-            scale = method.scale
-        end
         qmin = sum(gen["qmin"] for gen in at_bus)
         qmax = sum(gen["qmax"] for gen in at_bus)
-        push!(terms, LimitTerm(2i - 1, qmin, qmax, data["bus"][string(bus)]["vm"], scale))
+        vset = data["bus"][string(bus)]["vm"]
+        push!(terms, LimitTerm(2i - 1, qmin, qmax, vset, term_scale(pf_data, i, method)))
+    end
+    return terms
+end
+
+# PowerModels puts shunts in its admittance matrix. The term of a switched shunt replaces that,
+# so its own susceptance is removed. This has to happen before instantiate_pf_data.
+function remove_switched_susceptance!(data, controls)
+    for c in controls
+        if c isa SwitchedShunt
+            data["shunt"][string(c.shunt)]["bs"] = 0.0
+        end
+    end
+    return data
+end
+
+# One term per switched shunt.
+function shunt_terms(data, pf_data, controls, method)
+    terms = ShuntTerm[]
+    for c in controls
+        if c isa SwitchedShunt
+            i = pf_data.am.bus_to_idx[data["shunt"][string(c.shunt)]["shunt_bus"]]
+            scale = term_scale(pf_data, i, method)
+            push!(terms, ShuntTerm(2i - 1, first(c.steps), last(c.steps), c.vset, scale))
+        end
     end
     return terms
 end
@@ -243,20 +292,21 @@ function start_slots!(x0, pf_data, terms)
     return x0
 end
 
-# Copies x to v and replaces the unknown of each limited bus by its voltage.
+# Copies x to v and replaces the unknown of each controlled bus by its voltage.
 function slot_voltages!(v, x, terms)
     copyto!(v, x)
     for t in terms
-        v[t.slot] = limit_values(t, x)[3]
+        v[t.slot] = term_values(t, x)[3]
     end
     return v
 end
 
-# PowerModels sees a limited bus as a load bus, so the output of its generators is subtracted
-# here from the reactive balance, which is the row after the slot.
+# PowerModels sees a controlled bus as a plain load bus, so the reactive power of the device is
+# subtracted here from the reactive balance, which is the row after the slot.
 function add_control_residual!(F, x, terms)
     for t in terms
-        F[t.slot + 1] -= limit_values(t, x)[1]
+        q, _ = reactive_power(t, term_values(t, x)...)
+        F[t.slot + 1] -= q
     end
     return F
 end
@@ -271,17 +321,18 @@ function controlled_residual(f!, terms, n)
     end
 end
 
-# Corrects the column of each limited bus. PowerModels fills it with derivatives in the
-# voltage, so the chain rule multiplies it by dv/dz. The output of the generators adds -du/dz
-# to the reactive balance of the bus. Dividing by the scale turns ds into dz.
+# Corrects the column of each controlled bus. PowerModels fills it with derivatives in the
+# voltage, so the chain rule multiplies it by dv/dz. The reactive power q of the device adds
+# -dq/dz to the reactive balance of the bus. Dividing by the scale turns ds into dz.
 #
-# A factor of zero is stored as a zero. The sparsity pattern stays the same when a generator
+# A factor of zero is stored as a zero. The sparsity pattern stays the same when a device
 # reaches a limit.
 function add_control_jacobian!(J, x, terms)
     for t in terms
-        _, du, _, dv = limit_values(t, x)
+        u, du, v, dv = term_values(t, x)
+        _, dq = reactive_power(t, u, du, v, dv)
         nonzeros(J)[nzrange(J, t.slot)] .*= dv / t.scale
-        J[t.slot + 1, t.slot] -= du / t.scale
+        J[t.slot + 1, t.slot] -= dq / t.scale
     end
     return J
 end
@@ -606,7 +657,7 @@ function PPF.extract(s::PMState, b::PowerModelsBackend, q::GeneratorReactivePowe
     gen = s.data["gen"][string(q.gen)]
     slot = 2 * s.pf_data.am.bus_to_idx[gen["gen_bus"]] - 1
     t = s.limits[findfirst(t -> t.slot == slot, s.limits)]
-    u = limit_values(t, s.last_solution)[1]
+    u = term_values(t, s.last_solution)[1]
     if t.qmin == t.qmax
         return Float64(gen["qmin"])
     end
