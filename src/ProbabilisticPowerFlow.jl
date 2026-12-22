@@ -10,6 +10,7 @@ using Random: Random, AbstractRNG, randperm
 using CommonSolve: CommonSolve, solve, solve!
 
 include("backend_interface.jl")
+include("controls.jl")
 include("qoi.jl")
 include("transform.jl")
 include("marginals.jl")
