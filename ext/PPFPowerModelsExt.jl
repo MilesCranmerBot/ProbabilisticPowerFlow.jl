@@ -153,6 +153,81 @@ end
 PPF.PowerModelsBackend(filename::AbstractString; kwargs...) =
     PPF.PowerModelsBackend(PM.parse_file(filename); kwargs...)
 
+# One bus whose generators have reactive limits. Their limits are summed, because the bus has
+# one voltage. `slot` is the position in the solver vector x of the first unknown of the bus.
+#
+# That unknown is z = scale * s, with s the unknown of box_map. Past a limit s runs into the
+# hundreds while z changes by as much as the voltage, so z suits the step limit of the solver.
+struct LimitTerm
+    slot::Int
+    qmin::Float64
+    qmax::Float64
+    vset::Float64
+    scale::Float64
+end
+
+# The reactive output u and voltage v of the bus, with their derivatives in s.
+limit_values(t::LimitTerm, x) =
+    PPF.box_map(t.qmin, t.qmax, t.vset, t.scale, 1, x[t.slot] / t.scale)
+
+# One term per limited bus. The default scale is the inverse of the susceptance of the bus,
+# which is about how much its voltage changes per unit of reactive power.
+function limit_terms(data, pf_data, controls, method::NormalMap)
+    gens = [data["gen"][string(c.gen)] for c in controls if c isa ReactiveLimits]
+    terms = LimitTerm[]
+    for bus in unique(gen["gen_bus"] for gen in gens)
+        at_bus = [gen for gen in gens if gen["gen_bus"] == bus]
+        i = pf_data.am.bus_to_idx[bus]
+        if method.scale === nothing
+            scale = 1 / abs(imag(pf_data.am.matrix[i, i]))
+        else
+            scale = method.scale
+        end
+        qmin = sum(gen["qmin"] for gen in at_bus)
+        qmax = sum(gen["qmax"] for gen in at_bus)
+        push!(terms, LimitTerm(2i - 1, qmin, qmax, data["bus"][string(bus)]["vm"], scale))
+    end
+    return terms
+end
+
+# PowerModels then reads a voltage from x at the limited buses. The network data keeps its
+# bus types. This has to happen after instantiate_pf_data, which rejects generators at a PQ
+# bus, and before build_pf_system.
+function release_limited_buses!(pf_data, terms)
+    for t in terms
+        pf_data.bus_type_idx[(t.slot + 1) ÷ 2] = 1
+    end
+    return pf_data
+end
+
+# Copies x to v and replaces the unknown of each limited bus by its voltage.
+function slot_voltages!(v, x, terms)
+    copyto!(v, x)
+    for t in terms
+        v[t.slot] = limit_values(t, x)[3]
+    end
+    return v
+end
+
+# PowerModels sees a limited bus as a load bus, so the output of its generators is subtracted
+# here from the reactive balance, which is the row after the slot.
+function add_control_residual!(F, x, terms)
+    for t in terms
+        F[t.slot + 1] -= limit_values(t, x)[1]
+    end
+    return F
+end
+
+# Wraps the residual f! of PowerModels, which itself stays as it is.
+function controlled_residual(f!, terms, n)
+    v = Vector{Float64}(undef, n)
+    return function (F, x, p)
+        f!(F, slot_voltages!(v, x, terms), p)
+        add_control_residual!(F, x, terms)
+        return nothing
+    end
+end
+
 """
     PMState
 

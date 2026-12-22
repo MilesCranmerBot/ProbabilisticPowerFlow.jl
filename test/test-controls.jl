@@ -119,3 +119,63 @@ end
     @test length(backend(two, g).controls) == 1
     @test_throws "inactive" backend(two, g, 3)
 end
+
+@testitem "The residual with a limit matches a PV bus with the same output and voltage" tags =
+    [:integration, :powermodels] setup = [PMCase5] begin
+    using ProbabilisticPowerFlow: box_slot
+    ext = Base.get_extension(ProbabilisticPowerFlow, :PPFPowerModelsExt)
+
+    # the plain power flow, with the generators at bus 2 giving q at voltage v
+    function plain_residual(data, x, slot, q, v)
+        data = deepcopy(data)
+        data["bus"]["2"]["vm"] = v
+        sys = PowerModels.build_pf_system(PowerModels.instantiate_pf_data(data))
+        x = copy(x)
+        x[slot] = -q
+        F = similar(x)
+        sys.f!(F, x, sys.p0)
+        return F
+    end
+
+    function limited_residual(data, controls, x, method, q, v)
+        pf_data = PowerModels.instantiate_pf_data(data)
+        terms = ext.limit_terms(data, pf_data, controls, method)
+        t = only(terms)
+        ext.release_limited_buses!(pf_data, terms)
+        sys = PowerModels.build_pf_system(pf_data)
+        x = copy(x)
+        x[t.slot] = t.scale * box_slot(t.qmin, t.qmax, t.vset, t.scale, 1, v, q)
+        before = copy(x)
+        F = similar(x)
+        ext.controlled_residual(sys.f!, terms, length(x))(F, x, sys.p0)
+        @test x == before
+        return F
+    end
+
+    one = pm_case5()
+    g = gen_at(one, 2)
+    one["gen"][string(g)]["qmin"] = -0.4
+    one["gen"][string(g)]["qmax"] = 0.5
+
+    # two generators at the bus, with limits that sum to the same range
+    two = deepcopy(one)
+    two["gen"][string(g)]["qmin"] = -0.1
+    two["gen"][string(g)]["qmax"] = 0.3
+    third = Dict("index" => 3, "pg" => 0.0, "qmin" => -0.3, "qmax" => 0.2)
+    two["gen"]["3"] = merge(two["gen"][string(g)], third)
+
+    vset = one["bus"]["2"]["vm"]
+    pf_data = PowerModels.instantiate_pf_data(one)
+    slot = 2 * pf_data.am.bus_to_idx[2] - 1
+    x = collect(1.0 .+ 0.01 .* (1:length(pf_data.x0)))
+
+    # inside the limits, above the setpoint at qmin and below it at qmax
+    for (q, v) in ((0.2, vset), (-0.4, vset + 0.05), (0.5, vset - 0.03))
+        expected = plain_residual(one, x, slot, q, v)
+        for method in (NormalMap(), NormalMap(scale = 1.0e-3))
+            @test limited_residual(one, [ReactiveLimits(g)], x, method, q, v) ≈ expected
+            both = [ReactiveLimits(g), ReactiveLimits(3)]
+            @test limited_residual(two, both, x, method, q, v) ≈ expected
+        end
+    end
+end
