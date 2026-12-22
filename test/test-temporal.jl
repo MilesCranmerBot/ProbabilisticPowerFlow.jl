@@ -13,7 +13,7 @@
     standard(id) = GermProcess(id, Normal(), T)
     const TWO = [pd("a", 1), pd("b", 2)]
 
-    # n trajectories as an n × T matrix per assignment
+    # n paths as an n × T matrix per assignment
     function draw(m, n; rng = Xoshiro(1))
         X = [to_physical(m, rand(rng, germ_dim(m))) for _ in 1:n]
         return [reduce(vcat, (x[j:j, :] for x in X)) for j in eachindex(m.assignments)]

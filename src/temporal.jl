@@ -131,7 +131,7 @@ end
 """
     germ_dim(m::TemporalModel)
 
-Number of uniforms behind one trajectory, `d * T`.
+Number of uniforms behind one path, `d * T`.
 """
 germ_dim(m::TemporalModel) = length(m.processes) * m.timesteps
 
@@ -145,7 +145,7 @@ targets(m::TemporalModel)::Vector{ComponentRef} = getfield.(m.assignments, :targ
 """
     to_physical!(x, m::TemporalModel, u, germ) -> x
 
-Map one sample of independent uniforms `u ∈ (0,1)^(d T)` to the trajectory `x`, with one
+Map one sample of independent uniforms `u ∈ (0,1)^(d T)` to the injection path `x`, with one
 row per assignment and one column per timestep. The first `T` entries of `u` drive the first
 process, the next `T` the second. `germ` is a `d × T` work matrix.
 """

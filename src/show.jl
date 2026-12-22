@@ -236,7 +236,7 @@ function timestep_summary(r::PPFResult)
         push!(entries, "timesteps per sample: $(r.timesteps)")
     end
     if r.paths !== nothing
-        push!(entries, "paths: stored for $(size(r.paths, 3)) quantities")
+        push!(entries, "stored paths: $(size(r.paths, 3))")
     end
     return entries
 end

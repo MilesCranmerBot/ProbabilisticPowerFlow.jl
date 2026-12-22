@@ -245,7 +245,7 @@ end
 
     @test_throws "ask for the path of VoltageMagnitude(1)" qoi_paths(r, HIGHEST)
     @test_throws ArgumentError qoi_paths(r, VoltageMagnitude(2))
-    @test occursin("paths: stored for 2 quantities", sprint(show, MIME"text/plain"(), r))
+    @test occursin("stored paths: 2", sprint(show, MIME"text/plain"(), r))
 
     plain = solve(prob, MonteCarlo(n = 30); rng = Xoshiro(6))
     @test plain.samples == r.samples
