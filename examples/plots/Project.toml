@@ -1,0 +1,12 @@
+[deps]
+CairoMakie = "13f3f980-e62b-5c42-98c6-ff1f3baf88f0"
+Copulas = "ae264745-0b69-425e-9d9d-cf662c5eec93"
+Distributions = "31c24e10-a181-5473-b8eb-7969acd0382f"
+PowerModels = "c36e90e8-916a-50a6-bd94-075b64ef4655"
+ProbabilisticPowerFlow = "a62f3996-1a83-5fb5-8093-14872f0569ef"
+Random = "9a3f8284-a2c9-5f02-9a11-845980a1fd5c"
+Statistics = "10745b16-79ce-11e8-11f9-7d13ad32a3b2"
+
+[sources]
+PowerModels = {rev = "sciml-extension", url = "https://github.com/langestefan/PowerModels.jl"}
+ProbabilisticPowerFlow = {path = "../.."}
