@@ -53,6 +53,8 @@ end
 
     @test line(ViolationEvent(VoltageMagnitude(5), 0.95, 1.05)) ==
         "ViolationEvent(VoltageMagnitude(5), 0.95, 1.05)"
+    @test line(OverHorizon(maximum, VoltageMagnitude(5))) ==
+        "OverHorizon(maximum, VoltageMagnitude(5))"
     @test startswith(line(GermVariable("a", Normal())), "GermVariable(\"a\", ")
 
     @test line(Assignment("a", ref)) == "\"a\" → Pd[3]"

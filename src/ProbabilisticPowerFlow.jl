@@ -33,7 +33,7 @@ export PowerModelsBackend
 
 # Quantities of interest
 export AbstractQoI, VoltageMagnitude, VoltageAngle
-export BranchActivePower, BranchReactivePower, ViolationEvent
+export BranchActivePower, BranchReactivePower, ViolationEvent, OverHorizon
 
 # Uncertainty models
 export AbstractTransform, IdentityTransform, AffineTransform

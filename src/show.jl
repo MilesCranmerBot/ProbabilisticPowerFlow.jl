@@ -59,6 +59,8 @@ Base.show(io::IO, q::Union{BranchActivePower, BranchReactivePower}) =
 Base.show(io::IO, v::ViolationEvent) =
     print(io, "ViolationEvent(", v.qoi, ", ", v.lo, ", ", v.hi, ")")
 
+Base.show(io::IO, q::OverHorizon) = print(io, "OverHorizon(", q.f, ", ", q.qoi, ")")
+
 Base.show(io::IO, v::GermVariable) =
     print(io, "GermVariable(", repr(v.id), ", ", v.dist, ")")
 
