@@ -94,6 +94,35 @@ model_entries(m::UncertaintyModel) = [
     "dependence: $(copula_label(m.dependence))",
 ]
 
+Base.show(io::IO, p::GermProcess) =
+    print(io, "GermProcess(", repr(p.id), ", ", length(p.dists), " timesteps)")
+
+Base.show(io::IO, m::TemporalModel) = print(
+    io,
+    "TemporalModel(",
+    length(m.processes),
+    " germ processes, ",
+    m.timesteps,
+    " timesteps, ",
+    length(m.assignments),
+    " assignments)",
+)
+
+Base.show(io::IO, ::MIME"text/plain", m::TemporalModel) =
+    show_tree(io, "TemporalModel", model_entries(m))
+
+time_entry(copula) = "dependence in time: $(copula_label(copula))"
+time_entry(copulas::AbstractVector) =
+    "dependence in time: one per process" => listing(copulas, copula_label)
+
+model_entries(m::TemporalModel) = [
+    "timesteps: $(m.timesteps)",
+    "germ processes: $(length(m.processes))" => listing(m.processes, p -> p.id),
+    "assignments: $(length(m.assignments))" => listing(m.assignments),
+    time_entry(m.time),
+    "dependence in space: $(copula_label(m.space))",
+]
+
 network_counts(data::AbstractDict) = [
     "buses: $(length(data["bus"]))",
     "branches: $(length(data["branch"]))",

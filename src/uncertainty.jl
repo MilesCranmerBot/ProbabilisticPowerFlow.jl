@@ -42,7 +42,7 @@ Assignment(variable::AbstractString, target::ComponentRef) =
     AbstractUncertaintyModel
 
 The uncertainty of a [`PPFProblem`](@ref). [`UncertaintyModel`](@ref) describes a single
-snapshot.
+snapshot and [`TemporalModel`](@ref) a horizon of timesteps.
 
 Every model has a [`germ_dim`](@ref), [`targets`](@ref) and a [`to_physical!`](@ref) that
 maps independent uniforms to injections, which is all a sampling method needs.

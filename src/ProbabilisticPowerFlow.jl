@@ -12,6 +12,7 @@ include("backend_interface.jl")
 include("qoi.jl")
 include("transform.jl")
 include("uncertainty.jl")
+include("temporal.jl")
 include("problem.jl")
 include("sampling.jl")
 include("samplers.jl")
@@ -36,7 +37,7 @@ export BranchActivePower, BranchReactivePower, ViolationEvent
 export AbstractTransform, IdentityTransform, AffineTransform
 export GermVariable, Assignment, UncertaintyModel, germ_dim, germ_dist, targets
 export to_physical, to_physical!
-export AbstractUncertaintyModel
+export AbstractUncertaintyModel, GermProcess, TemporalModel
 
 # Problems, methods and results
 export PPFProblem, AbstractPPFMethod, solve
