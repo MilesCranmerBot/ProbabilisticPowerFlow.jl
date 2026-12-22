@@ -32,6 +32,10 @@ export supports_warmstart, linearize
 # Backends
 export PowerModelsBackend
 
+# Voltage controls
+export AbstractControl, ReactiveLimits
+export AbstractControlMethod, NormalMap
+
 # Quantities of interest
 export AbstractQoI, VoltageMagnitude, VoltageAngle
 export BranchActivePower, BranchReactivePower, ViolationEvent, OverHorizon

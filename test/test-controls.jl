@@ -1,3 +1,18 @@
+@testitem "NormalMap validates its scale" tags = [:unit, :fast] begin
+    @test NormalMap() isa AbstractControlMethod
+    @test NormalMap().scale === nothing
+    @test NormalMap(scale = 1).scale === 1.0
+
+    for scale in (0, -1, Inf, NaN)
+        @test_throws ArgumentError NormalMap(; scale)
+    end
+end
+
+@testitem "ReactiveLimits is a control on one generator" tags = [:unit, :fast] begin
+    @test ReactiveLimits(3) isa AbstractControl
+    @test ReactiveLimits(3).gen == 3
+end
+
 @testitem "box_map holds the setpoint inside the box and the limit outside" tags =
     [:unit, :fast] begin
     using ProbabilisticPowerFlow: box_map
