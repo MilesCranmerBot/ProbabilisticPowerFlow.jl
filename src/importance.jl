@@ -192,6 +192,7 @@ dotp(a::AbstractVector, b::AbstractVector) = sum(a[i] * b[i] for i in eachindex(
 norm2(v::AbstractVector) = sqrt(dotp(v, v))
 
 function check_event(prob::PPFProblem, event::ViolationEvent)
+    check_snapshot(prob.model)
     if !(event in prob.qois) && !(event.qoi in prob.qois)
         throw(
             ArgumentError(
@@ -201,6 +202,19 @@ function check_event(prob::PPFProblem, event::ViolationEvent)
         )
     end
     return nothing
+end
+
+check_snapshot(::AbstractUncertaintyModel) = nothing
+
+function check_snapshot(m::TemporalModel)
+    solves = (germ_dim(m) + 1) * m.timesteps
+    throw(
+        ArgumentError(
+            "design point methods do not support a TemporalModel. One gradient of this " *
+                "model would take $(solves) power flows. Use MonteCarlo, LatinHypercube " *
+                "or QuasiMC.",
+        ),
+    )
 end
 
 """

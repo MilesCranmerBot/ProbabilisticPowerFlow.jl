@@ -221,12 +221,20 @@ function Base.show(io::IO, ::MIME"text/plain", r::PPFResult)
         [
             "method: $(r.method)",
             "samples: $(n_converged(r)) converged of $(r.n_samples), in $(r.n_solves) solves",
+            timestep_summary(r)...,
             failure_summary(r),
             weight_summary(r)...,
             "quantities of interest: $(length(r.qois))" => listing(r.qois),
         ],
     )
     return nothing
+end
+
+function timestep_summary(r::PPFResult)
+    if r.timesteps > 1
+        return ["timesteps per sample: $(r.timesteps)"]
+    end
+    return String[]
 end
 
 function failure_summary(r::PPFResult)

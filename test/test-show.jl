@@ -98,6 +98,12 @@ end
           ├ VoltageMagnitude(2)
           └ VoltageAngle(2)"""
 
+    @test !occursin("timesteps", sprint(show, MIME"text/plain"(), r))
+    days = PPFResult(
+        MonteCarlo(n = 3), qois, samples, [1, 2, 3], FailedSample[], 3, 12, nothing, 0, 4,
+    )
+    @test occursin("├ timesteps per sample: 4\n", sprint(show, MIME"text/plain"(), days))
+
     clean = PPFResult(MonteCarlo(n = 3), qois, samples, [1, 2, 3], FailedSample[], 3, 3)
     @test occursin("├ failures: none", sprint(show, MIME"text/plain"(), clean))
 end

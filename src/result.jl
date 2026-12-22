@@ -1,15 +1,24 @@
 """
-    FailedSample(index, u, injections, info)
+    FailedSample(index, u, injections, info, timestep = nothing)
 
 A sample whose solve did not converge. It keeps its sample `index`, its point `u` in
 `(0,1)^d`, the injection vector that was solved, and the [`SolveInfo`](@ref).
+
+With a [`TemporalModel`](@ref), `timestep` is the first timestep that diverged and
+`injections` belongs to that timestep. Otherwise `timestep` is `nothing`.
 """
 struct FailedSample
     index::Int
     u::Vector{Float64}
     injections::Vector{Float64}
     info::SolveInfo
+    timestep::Union{Nothing, Int}
 end
+
+FailedSample(index, u, injections, info) = FailedSample(index, u, injections, info, nothing)
+
+# Power flows spent on a failed sample, diverged included
+solves_used(f::FailedSample) = something(f.timestep, 1)
 
 """
     PPFResult
@@ -27,6 +36,8 @@ The output of a sampling method. Fields:
     ratio of draw `i`, failed or not. See [`DesignPointSampling`](@ref).
   - `n_setup_solves`: the solves spent before the first sample was drawn, such as a design
     point search. They are included in `n_solves`.
+  - `timesteps`: the number of power flows in a converged sample. This is the horizon of a
+    [`TemporalModel`](@ref), and 1 for an [`UncertaintyModel`](@ref).
 
 Invariant: `n_converged(r) + length(r.failures) == r.n_samples`.
 """
@@ -40,6 +51,7 @@ struct PPFResult{M <: AbstractPPFMethod}
     n_solves::Int
     weights::Union{Nothing, Vector{Float64}}
     n_setup_solves::Int
+    timesteps::Int
 end
 
 PPFResult(
@@ -51,7 +63,29 @@ PPFResult(
     n_samples::Int,
     n_solves::Int,
     weights::Union{Nothing, Vector{Float64}} = nothing,
-) = PPFResult(method, qois, samples, sample_indices, failures, n_samples, n_solves, weights, 0)
+    n_setup_solves::Int = 0,
+) = PPFResult(
+    method, qois, samples, sample_indices, failures, n_samples, n_solves, weights,
+    n_setup_solves, 1,
+)
+
+# Pack the converged samples in the order they were drawn
+function sampling_result(
+        method::AbstractPPFMethod,
+        qois::Vector{AbstractQoI},
+        values::Matrix{Float64},
+        converged::Vector{Bool},
+        failures::Vector{FailedSample},
+        timesteps::Int,
+    )
+    sort!(failures; by = f -> f.index)
+    keep = findall(converged)
+    n = length(converged)
+    n_solves = length(keep) * timesteps + sum(solves_used, failures; init = 0)
+    return PPFResult(
+        method, qois, values[:, keep], keep, failures, n, n_solves, nothing, 0, timesteps,
+    )
+end
 
 """
     is_weighted(r::PPFResult)
@@ -302,8 +336,16 @@ function running_estimate(r::PPFResult, q::AbstractQoI)
     end
 
     samples = collect(1:n)
-    solves = r.n_setup_solves .+ samples
+    solves = r.n_setup_solves .+ cumsum(solves_per_draw(r))
     return (; samples, solves, estimate, standard_error = se)
+end
+
+function solves_per_draw(r::PPFResult)
+    solves = fill(r.timesteps, r.n_samples)
+    for f in r.failures
+        solves[f.index] = solves_used(f)
+    end
+    return solves
 end
 
 function check_iid(method::AbstractPPFMethod)
