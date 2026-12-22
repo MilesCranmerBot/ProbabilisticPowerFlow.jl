@@ -1,15 +1,24 @@
 """
-    FailedSample(index, u, injections, info)
+    FailedSample(index, u, injections, info, timestep = nothing)
 
 A sample whose solve did not converge. It keeps its sample `index`, its point `u` in
 `(0,1)^d`, the injection vector that was solved, and the [`SolveInfo`](@ref).
+
+With a [`TemporalModel`](@ref), `timestep` is the first timestep that diverged and
+`injections` belongs to that timestep. Otherwise `timestep` is `nothing`.
 """
 struct FailedSample
     index::Int
     u::Vector{Float64}
     injections::Vector{Float64}
     info::SolveInfo
+    timestep::Union{Nothing, Int}
 end
+
+FailedSample(index, u, injections, info) = FailedSample(index, u, injections, info, nothing)
+
+# Power flows spent on a failed sample, diverged included
+solves_used(f::FailedSample) = something(f.timestep, 1)
 
 """
     PPFResult
@@ -27,6 +36,10 @@ The output of a sampling method. Fields:
     ratio of draw `i`, failed or not. See [`DesignPointSampling`](@ref).
   - `n_setup_solves`: the solves spent before the first sample was drawn, such as a design
     point search. They are included in `n_solves`.
+  - `timesteps`: the number of power flows in a converged sample. This is the horizon of a
+    [`TemporalModel`](@ref), and 1 for an [`UncertaintyModel`](@ref).
+  - `paths`: `nothing`, or with `paths = true` a `timesteps × n_converged × n_quantities`
+    array. Read it with [`qoi_paths`](@ref).
 
 Invariant: `n_converged(r) + length(r.failures) == r.n_samples`.
 """
@@ -40,6 +53,8 @@ struct PPFResult{M <: AbstractPPFMethod}
     n_solves::Int
     weights::Union{Nothing, Vector{Float64}}
     n_setup_solves::Int
+    timesteps::Int
+    paths::Union{Nothing, Array{Float64, 3}}
 end
 
 PPFResult(
@@ -51,7 +66,35 @@ PPFResult(
     n_samples::Int,
     n_solves::Int,
     weights::Union{Nothing, Vector{Float64}} = nothing,
-) = PPFResult(method, qois, samples, sample_indices, failures, n_samples, n_solves, weights, 0)
+    n_setup_solves::Int = 0,
+    timesteps::Int = 1,
+) = PPFResult(
+    method, qois, samples, sample_indices, failures, n_samples, n_solves, weights,
+    n_setup_solves, timesteps, nothing,
+)
+
+# Pack the converged samples in the order they were drawn
+function sampling_result(
+        method::AbstractPPFMethod,
+        qois::Vector{AbstractQoI},
+        values::Matrix{Float64},
+        converged::Vector{Bool},
+        failures::Vector{FailedSample},
+        timesteps::Int,
+        paths::Union{Nothing, Array{Float64, 3}} = nothing,
+    )
+    sort!(failures; by = f -> f.index)
+    keep = findall(converged)
+    n = length(converged)
+    n_solves = length(keep) * timesteps + sum(solves_used, failures; init = 0)
+    return PPFResult(
+        method, qois, values[:, keep], keep, failures, n, n_solves, nothing, 0, timesteps,
+        keep_paths(paths, keep),
+    )
+end
+
+keep_paths(::Nothing, keep) = nothing
+keep_paths(paths::Array{Float64, 3}, keep) = paths[:, keep, :]
 
 """
     is_weighted(r::PPFResult)
@@ -109,6 +152,63 @@ function qoi_samples(r::PPFResult, v::ViolationEvent)
         )
     end
     return [Float64(violates(v, x)) for x in view(r.samples, j, :)]
+end
+
+"""
+    qoi_paths(r::PPFResult, q::AbstractQoI)
+
+The values of `q` at every timestep, as a `timesteps × n_converged` matrix with one column
+per converged sample, in the order of [`qoi_samples`](@ref). Needs a result from
+`solve(...; paths = true)`.
+
+`q` is the quantity inside [`OverHorizon`](@ref), which has a value at each timestep.
+
+```julia
+v = VoltageMagnitude(5)
+prob = PPFProblem(backend, model, [OverHorizon(maximum, v)])
+result = solve(prob, MonteCarlo(n = 1000); paths = true)
+qoi_paths(result, v)
+```
+"""
+function qoi_paths(r::PPFResult, q::AbstractQoI)
+    paths = stored_paths(r)
+    k = path_index(r, q)
+    if k === nothing
+        throw(ArgumentError("no QoI of this result reads $(q) at each timestep"))
+    end
+    return view(paths, :, :, k)
+end
+
+function qoi_paths(r::PPFResult, v::ViolationEvent)
+    paths = stored_paths(r)
+    k = path_index(r, v)
+    if k !== nothing
+        return view(paths, :, :, k)
+    end
+    return [Float64(violates(v, x)) for x in qoi_paths(r, v.qoi)]
+end
+
+function stored_paths(r::PPFResult)
+    paths = r.paths
+    if paths === nothing
+        throw(
+            ArgumentError(
+                "this result has no paths. Solve a TemporalModel with paths = true to store them.",
+            ),
+        )
+    end
+    return paths
+end
+
+function path_index(r::PPFResult, q::AbstractQoI)
+    if covers_horizon(q)
+        throw(
+            ArgumentError(
+                "$(q) has one value per horizon, ask for the path of $(timestep_qoi(q)) instead",
+            ),
+        )
+    end
+    return findfirst(==(q), path_quantities(r.qois))
 end
 
 """
@@ -302,8 +402,16 @@ function running_estimate(r::PPFResult, q::AbstractQoI)
     end
 
     samples = collect(1:n)
-    solves = r.n_setup_solves .+ samples
+    solves = r.n_setup_solves .+ cumsum(solves_per_draw(r))
     return (; samples, solves, estimate, standard_error = se)
+end
+
+function solves_per_draw(r::PPFResult)
+    solves = fill(r.timesteps, r.n_samples)
+    for f in r.failures
+        solves[f.index] = solves_used(f)
+    end
+    return solves
 end
 
 function check_iid(method::AbstractPPFMethod)

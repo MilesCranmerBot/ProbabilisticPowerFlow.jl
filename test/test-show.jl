@@ -53,6 +53,8 @@ end
 
     @test line(ViolationEvent(VoltageMagnitude(5), 0.95, 1.05)) ==
         "ViolationEvent(VoltageMagnitude(5), 0.95, 1.05)"
+    @test line(OverHorizon(maximum, VoltageMagnitude(5))) ==
+        "OverHorizon(maximum, VoltageMagnitude(5))"
     @test startswith(line(GermVariable("a", Normal())), "GermVariable(\"a\", ")
 
     @test line(Assignment("a", ref)) == "\"a\" → Pd[3]"
@@ -95,6 +97,12 @@ end
         └ quantities of interest: 2
           ├ VoltageMagnitude(2)
           └ VoltageAngle(2)"""
+
+    @test !occursin("timesteps", sprint(show, MIME"text/plain"(), r))
+    days = PPFResult(
+        MonteCarlo(n = 3), qois, samples, [1, 2, 3], FailedSample[], 3, 12, nothing, 0, 4,
+    )
+    @test occursin("├ timesteps per sample: 4\n", sprint(show, MIME"text/plain"(), days))
 
     clean = PPFResult(MonteCarlo(n = 3), qois, samples, [1, 2, 3], FailedSample[], 3, 3)
     @test occursin("├ failures: none", sprint(show, MIME"text/plain"(), clean))

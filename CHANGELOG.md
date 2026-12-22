@@ -40,8 +40,21 @@ and this project adheres to [Semantic Versioning].
   result sums the weights of its failed draws. The true violation probability lies between
   `violation_probability` and `violation_probability + failure_probability`.
 - Compact one-line and tree displays for models, problems, results and backends.
+- `TemporalModel` for the uncertainty over a horizon of timesteps, from `GermProcess`es with
+  one marginal per timestep, a copula for the dependence in time and one for the dependence
+  in space. `MonteCarlo`, `LatinHypercube` and `QuasiMC` solve one power flow per timestep.
+- `OverHorizon`, a quantity of interest that reduces the values at all timesteps to one,
+  such as the highest voltage of a day.
+- `qoi_paths`, the values at every timestep, stored with `paths = true` in `solve`.
+- `EmpiricalMarginal`, a marginal distribution from measured values.
+- `AbstractUncertaintyModel`, the supertype of `UncertaintyModel` and `TemporalModel`.
 - Performance benchmarks in `benchmark/`, run with AirspeedVelocity.jl locally and on
   pull requests.
+
+### Changed
+
+- `PPFProblem` rejects quantities of interest that do not match its uncertainty model.
+- Copulas.jl 1.0 or later is required.
 
 ### Fixed
 

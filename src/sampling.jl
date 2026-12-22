@@ -16,8 +16,12 @@ Estimate the QoIs of `prob` with `method`. One call runs many deterministic
   - `rng`: random number generator for the samples, not used by `QuasiMC`.
   - `warmstart`: `:off` starts every solve cold, `:chain` from the previous solution, and
     `:sorted` does the same after sorting the samples by total injection.
+    With a [`TemporalModel`](@ref), `:chain` starts each timestep from the one before it, the
+    first timestep of a sample is always cold, and `:sorted` is not available.
   - `scheduler`: an OhMyThreads.jl scheduler to solve in parallel, `nothing` to solve one
     sample at a time.
+  - `paths`: only for a [`TemporalModel`](@ref). `true` also stores the value at every
+    timestep, read with [`qoi_paths`](@ref). The default is `false`.
 
 This is a method of `CommonSolve.solve`, the interface function shared by the SciML
 ecosystem, so loading this package next to NonlinearSolve.jl gives one `solve` and no
@@ -51,10 +55,40 @@ function solve_samples(
     failures = solve_blocks(scheduler, solve_order(X, warmstart)) do block
         solve_block!(values, converged, prob, U, X, block, chained)
     end
-    sort!(failures; by = f -> f.index)
+    return sampling_result(method, qois, values, converged, failures, 1)
+end
 
-    keep = findall(converged)
-    return PPFResult(method, qois, values[:, keep], keep, failures, n, n)
+"""
+    solve_samples(prob::PPFProblem{<:Any, <:TemporalModel}, method, U; warmstart = :off, scheduler = nothing, paths = false)
+
+Solve `T` power flows per column of `U`, one for each timestep. A sample ends at the first
+timestep that diverges, and [`FailedSample`](@ref) records which one that was. `paths = true`
+stores the values at every timestep of the converged samples.
+"""
+function solve_samples(
+        prob::PPFProblem{<:AbstractPFBackend, <:TemporalModel},
+        method::AbstractPPFMethod,
+        U::AbstractMatrix{<:Real};
+        warmstart::Symbol = :off,
+        scheduler = nothing,
+        paths::Bool = false,
+    )
+    (; backend, model, qois) = prob
+    check_germ_rows(model, U)
+    check_warmstart(warmstart, backend)
+    check_horizon_warmstart(warmstart)
+
+    n = size(U, 2)
+    values = Matrix{Float64}(undef, length(qois), n)
+    converged = fill(false, n)
+    stored = path_storage(paths, model.timesteps, n, length(path_quantities(qois)))
+
+    failures = solve_blocks(scheduler, collect(1:n)) do block
+        solve_horizon_block!(values, converged, stored, prob, U, block, warmstart == :chain)
+    end
+    return sampling_result(
+        method, qois, values, converged, failures, model.timesteps, stored,
+    )
 end
 
 """
@@ -87,12 +121,7 @@ function solve_block!(
     warm = false
 
     for i in block
-        set_injections!(state, backend, view(X, :, i))
-        if warm
-            info = solve!(state, backend; warmstart = state)
-        else
-            info = solve!(state, backend; warmstart = nothing)
-        end
+        info = solve_injections!(state, backend, view(X, :, i), warm)
         warm = chained && info.converged
 
         if info.converged
@@ -105,6 +134,95 @@ function solve_block!(
         end
     end
     return failures
+end
+
+# Solve one power flow, warm started from the last solution in `state` if `warm`.
+function solve_injections!(state, backend::AbstractPFBackend, x, warm::Bool)
+    set_injections!(state, backend, x)
+    if warm
+        return solve!(state, backend; warmstart = state)
+    end
+    return solve!(state, backend; warmstart = nothing)
+end
+
+function solve_horizon_block!(
+        values::Matrix{Float64},
+        converged::Vector{Bool},
+        paths::Union{Nothing, Array{Float64, 3}},
+        prob::PPFProblem,
+        U::AbstractMatrix{<:Real},
+        block,
+        chained::Bool,
+    )
+    (; backend, model, qois) = prob
+    T = model.timesteps
+    quantities = path_quantities(qois)
+    columns = [findfirst(==(timestep_qoi(q)), quantities) for q in qois]
+
+    state = init_state(backend, targets(model))
+    x = Matrix{Float64}(undef, length(model.assignments), T)
+    germ = Matrix{Float64}(undef, length(model.processes), T)
+    y = Matrix{Float64}(undef, T, length(quantities))
+    failures = FailedSample[]
+
+    for i in block
+        to_physical!(x, model, view(U, :, i), germ)
+        stopped = solve_horizon!(y, state, backend, quantities, x, chained)
+        if stopped === nothing
+            # each QoI gets its own copy, so its function may change the values
+            for (k, q) in enumerate(qois)
+                values[k, i] = reduce_horizon(q, y[:, columns[k]])
+            end
+            store_path!(paths, i, y)
+            converged[i] = true
+        else
+            t, info = stopped
+            u = collect(Float64, view(U, :, i))
+            push!(failures, FailedSample(i, u, x[:, t], info, t))
+        end
+    end
+    return failures
+end
+
+function path_storage(paths::Bool, T::Int, n::Int, n_quantities::Int)
+    if paths
+        return Array{Float64}(undef, T, n, n_quantities)
+    end
+    return nothing
+end
+
+store_path!(::Nothing, i, y) = nothing
+
+function store_path!(paths::Array{Float64, 3}, i, y)
+    paths[:, i, :] = y
+    return nothing
+end
+
+"""
+    solve_horizon!(y, state, backend, quantities, x, chained)
+
+Solve the injection path `x`, one column per timestep, and write quantity `k` at timestep
+`t` to `y[t, k]`. Returns `nothing` when every timestep converges. Otherwise it stops at the
+first one that diverges and returns that timestep and its [`SolveInfo`](@ref).
+"""
+function solve_horizon!(
+        y::Matrix{Float64},
+        state,
+        backend::AbstractPFBackend,
+        quantities::Vector{AbstractQoI},
+        x::Matrix{Float64},
+        chained::Bool,
+    )
+    for t in axes(x, 2)
+        info = solve_injections!(state, backend, view(x, :, t), chained && t > 1)
+        if !info.converged
+            return t, info
+        end
+        for (k, q) in enumerate(quantities)
+            y[t, k] = extract(state, backend, q)
+        end
+    end
+    return nothing
 end
 
 function physical_injections(model::UncertaintyModel, U::AbstractMatrix{<:Real})
@@ -140,6 +258,18 @@ function check_warmstart(mode::Symbol, backend::AbstractPFBackend)
     return nothing
 end
 
+function check_horizon_warmstart(mode::Symbol)
+    if mode == :sorted
+        throw(
+            ArgumentError(
+                "warmstart :sorted reorders samples, but a TemporalModel is solved along " *
+                    "its timesteps. Use :chain.",
+            ),
+        )
+    end
+    return nothing
+end
+
 function check_positive(name::AbstractString, value::Integer)
     if value < 1
         throw(ArgumentError("$(name) must be at least 1, got $(value)"))
@@ -147,7 +277,7 @@ function check_positive(name::AbstractString, value::Integer)
     return nothing
 end
 
-function check_germ_rows(model::UncertaintyModel, U::AbstractMatrix)
+function check_germ_rows(model::AbstractUncertaintyModel, U::AbstractMatrix)
     if size(U, 1) != germ_dim(model)
         throw(
             DimensionMismatch(

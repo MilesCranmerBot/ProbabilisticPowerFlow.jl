@@ -2,7 +2,7 @@
     MonteCarlo(; n = 1000)
 
 Plain Monte Carlo sampling. Draws `n` independent uniform points in `(0,1)^d` and runs
-one power flow per point.
+one power flow per point, or one per timestep with a [`TemporalModel`](@ref).
 
 Diverged samples are recorded in `failures` of the [`PPFResult`](@ref) and left out of
 the statistics.
