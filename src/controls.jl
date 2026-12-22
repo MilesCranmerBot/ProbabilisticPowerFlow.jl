@@ -2,7 +2,8 @@
     AbstractControl
 
 A voltage control on one network component. It says what the device does, and an
-[`AbstractControlMethod`](@ref) says how it is solved. See [`ReactiveLimits`](@ref).
+[`AbstractControlMethod`](@ref) says how it is solved. See [`ReactiveLimits`](@ref) and
+[`SwitchedShunt`](@ref).
 """
 abstract type AbstractControl end
 
@@ -16,6 +17,35 @@ can only fall below the setpoint, and at `qmin` it can only rise above it.
 """
 struct ReactiveLimits <: AbstractControl
     gen::Int
+end
+
+"""
+    SwitchedShunt(shunt; steps, vset)
+
+A shunt that switches between the susceptances `steps` to hold the voltage at its bus near
+`vset`, all in per unit. A negative step is a reactor, which lowers the voltage.
+
+The shunt is first solved as if it could take any value between its lowest and highest step.
+It is then fixed at the nearest step and the power flow is solved again. A real controller can
+end on another step, since it often has a deadband and a delay.
+
+The shunt has to be at a PQ bus, and a bus can have only one switched shunt. The susceptance
+`bs` in the network data is ignored.
+"""
+struct SwitchedShunt <: AbstractControl
+    shunt::Int
+    steps::Vector{Float64}
+    vset::Float64
+
+    function SwitchedShunt(shunt::Integer; steps::AbstractVector{<:Real}, vset::Real)
+        if isempty(steps) || !all(isfinite, steps)
+            throw(ArgumentError("steps must be finite and not empty, got $(steps)"))
+        end
+        if !(0 < vset < Inf)
+            throw(ArgumentError("vset must be positive and finite, got $(vset)"))
+        end
+        return new(shunt, sort(unique(steps)), vset)
+    end
 end
 
 """

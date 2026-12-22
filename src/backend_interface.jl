@@ -189,8 +189,8 @@ pays off.
 `(abstol = 1.0e-10, maxiters = 20)` for a NonlinearSolve algorithm. `NativeNewton` takes no
 keywords and is configured through its own constructor.
 
-`controls` lists the voltage controls, such as [`ReactiveLimits`](@ref), and `control_method`
-says how they are solved. The controls are checked against the network data on construction.
+`controls` lists the voltage controls, [`ReactiveLimits`](@ref) and [`SwitchedShunt`](@ref),
+and `control_method` says how they are solved. The controls are checked against the network data on construction.
 When one generator at a bus has reactive limits, every active generator at that bus needs them.
 
 Only quantities `Pd` and `Qd` on loads and `Pg` on generators can be assigned. Anything

@@ -16,6 +16,7 @@ import ProbabilisticPowerFlow:
     AbstractControl,
     AbstractControlMethod,
     ReactiveLimits,
+    SwitchedShunt,
     NormalMap
 
 is_pq_bus(t::Integer) = t == 1
@@ -108,7 +109,8 @@ function check_controls(data::AbstractDict, controls)
     if !allunique(controls)
         throw(ArgumentError("a control is listed more than once in $(controls)"))
     end
-    return check_limited_buses(data, controls)
+    check_limited_buses(data, controls)
+    return check_shunt_buses(data, controls)
 end
 
 function check_control(data::AbstractDict, c::ReactiveLimits)
@@ -126,6 +128,35 @@ function check_control(data::AbstractDict, c::ReactiveLimits)
     qmin, qmax = gen["qmin"], gen["qmax"]
     if !(-Inf < qmin <= qmax < Inf)
         throw(ArgumentError("$(c) needs finite qmin <= qmax, got $(qmin) and $(qmax)"))
+    end
+    return nothing
+end
+
+function check_control(data::AbstractDict, c::SwitchedShunt)
+    shunt = get(get(data, "shunt", Dict{String, Any}()), string(c.shunt), nothing)
+    if shunt === nothing
+        throw(ArgumentError("$(c) refers to a shunt that does not exist"))
+    end
+    if shunt["status"] == 0
+        throw(ArgumentError("$(c) refers to a shunt that is inactive"))
+    end
+    bus = shunt["shunt_bus"]
+    if !is_pq_bus(data["bus"][string(bus)]["bus_type"])
+        throw(ArgumentError("$(c) needs a shunt at a PQ bus, bus $(bus) is not one"))
+    end
+    return nothing
+end
+
+# Checks that no bus has two switched shunts. Both would hold the same voltage, and nothing
+# would decide how they share the work.
+function check_shunt_buses(data::AbstractDict, controls)
+    buses = [
+        data["shunt"][string(c.shunt)]["shunt_bus"] for c in controls if c isa SwitchedShunt
+    ]
+    for bus in unique(buses)
+        if count(==(bus), buses) > 1
+            throw(ArgumentError("bus $(bus) has more than one SwitchedShunt"))
+        end
     end
     return nothing
 end
@@ -388,6 +419,10 @@ function fixed_injections(p0, slot_rows, originals)
 end
 
 function PPF.init_state(b::PowerModelsBackend, refs::AbstractVector{ComponentRef})
+    # switched shunts are checked but not solved yet, and ignoring them would be wrong
+    if any(c -> c isa SwitchedShunt, b.controls)
+        throw(ArgumentError("PowerModelsBackend cannot solve a SwitchedShunt yet"))
+    end
     work = deepcopy(b.data)
 
     # write injections into the parameter vector

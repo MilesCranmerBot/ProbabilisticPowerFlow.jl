@@ -13,6 +13,21 @@ end
     @test ReactiveLimits(3).gen == 3
 end
 
+@testitem "SwitchedShunt validates its steps and setpoint" tags = [:unit, :fast] begin
+    c = SwitchedShunt(2; steps = [0, -1, -0.5, -1], vset = 1)
+    @test c isa AbstractControl
+    @test c.shunt == 2
+    @test c.steps == [-1.0, -0.5, 0.0]
+    @test c.vset === 1.0
+
+    for steps in (Float64[], [0.0, Inf], [NaN])
+        @test_throws "steps must be finite" SwitchedShunt(1; steps, vset = 1.0)
+    end
+    for vset in (0, -1, Inf, NaN)
+        @test_throws "vset must be positive" SwitchedShunt(1; steps = [0.0], vset)
+    end
+end
+
 @testitem "box_map holds the setpoint inside the box and the limit outside" tags =
     [:unit, :fast] begin
     using ProbabilisticPowerFlow: box_map
@@ -391,4 +406,39 @@ end
 
     chained = solve(prob, LatinHypercube(n = 1000); rng = Xoshiro(1), warmstart = :chain)
     @test chained.samples ≈ r.samples atol = 1.0e-7
+end
+
+@testitem "The backend rejects switched shunts it cannot honour" tags = [:integration, :powermodels] setup =
+    [PMCase5] begin
+    data = pm_case5()
+    shunt_at(bus, id) = Dict{String, Any}(
+        "index" => id, "shunt_bus" => bus, "gs" => 0.0, "bs" => 0.0, "status" => 1,
+    )
+    data["shunt"] = Dict{String, Any}("1" => shunt_at(4, 1), "2" => shunt_at(5, 2))
+    backend(data, ids...) = PowerModelsBackend(
+        data;
+        controls = [SwitchedShunt(i; steps = [-0.5, 0.0], vset = 1.0) for i in ids],
+    )
+
+    b = backend(data, 1, 2)
+    @test length(b.controls) == 2
+    @test_throws "cannot solve a SwitchedShunt yet" init_state(b, ComponentRef[])
+
+    @test_throws "does not exist" backend(data, 3)
+    @test_throws "more than one SwitchedShunt" backend(data, 1, 1)
+
+    # PV and slack buses already hold their voltage
+    for bus in (1, 2)
+        moved = deepcopy(data)
+        moved["shunt"]["1"]["shunt_bus"] = bus
+        @test_throws "PQ bus" backend(moved, 1)
+    end
+
+    data["shunt"]["2"]["shunt_bus"] = 4
+    @test_throws "bus 4 has more than one SwitchedShunt" backend(data, 1, 2)
+
+    data["shunt"]["2"]["status"] = 0
+    @test_throws "inactive" backend(data, 2)
+    delete!(data, "shunt")
+    @test_throws "does not exist" backend(data, 1)
 end

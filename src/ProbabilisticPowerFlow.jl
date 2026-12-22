@@ -33,7 +33,7 @@ export supports_warmstart, linearize
 export PowerModelsBackend
 
 # Voltage controls
-export AbstractControl, ReactiveLimits
+export AbstractControl, ReactiveLimits, SwitchedShunt
 export AbstractControlMethod, NormalMap
 
 # Quantities of interest
