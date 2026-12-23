@@ -1,6 +1,7 @@
 module PPFPowerModelsExt
 
 import PowerModels as PM
+using PowerModels.SparseArrays: nonzeros, nzrange
 import ProbabilisticPowerFlow as PPF
 import ProbabilisticPowerFlow:
     ComponentRef,
@@ -10,7 +11,14 @@ import ProbabilisticPowerFlow:
     VoltageAngle,
     BranchActivePower,
     BranchReactivePower,
-    PowerModelsBackend
+    GeneratorReactivePower,
+    ShuntSusceptance,
+    PowerModelsBackend,
+    AbstractControl,
+    AbstractControlMethod,
+    ReactiveLimits,
+    SwitchedShunt,
+    NormalMap
 
 is_pq_bus(t::Integer) = t == 1
 is_pv_bus(t::Integer) = t == 2
@@ -22,6 +30,8 @@ function PPF.PowerModelsBackend(
         data::AbstractDict;
         alg = PM.NativeNewton(),
         solver_kwargs::NamedTuple = (;),
+        controls::AbstractVector{<:AbstractControl} = AbstractControl[],
+        control_method::AbstractControlMethod = NormalMap(),
     )
     for table in ("bus", "load", "gen", "branch")
         haskey(data, table) || throw(
@@ -62,6 +72,8 @@ function PPF.PowerModelsBackend(
         end
     end
 
+    check_controls(data, controls)
+
     # Look up branch quantitys of interest by bus pair, and record ambiguous pairs
     branch_lookup = Dict{Tuple{Int, Int}, Tuple{String, Bool}}()
     ambiguous_pairs = Set{Tuple{Int, Int}}()
@@ -79,12 +91,318 @@ function PPF.PowerModelsBackend(
     end
 
     work = Dict{String, Any}(k => v for (k, v) in deepcopy(data))
-    return PowerModelsBackend(work, alg, solver_kwargs, branch_lookup, ambiguous_pairs)
+    return PowerModelsBackend(
+        work,
+        alg,
+        solver_kwargs,
+        collect(AbstractControl, controls),
+        control_method,
+        branch_lookup,
+        ambiguous_pairs,
+    )
+end
+
+# Checks each control on its own, then the rules between controls.
+function check_controls(data::AbstractDict, controls)
+    for c in controls
+        check_control(data, c)
+    end
+    if !allunique(controls)
+        throw(ArgumentError("a control is listed more than once in $(controls)"))
+    end
+    check_limited_buses(data, controls)
+    return check_shunt_buses(data, controls)
+end
+
+function check_control(data::AbstractDict, c::ReactiveLimits)
+    gen = get(data["gen"], string(c.gen), nothing)
+    if gen === nothing
+        throw(ArgumentError("$(c) refers to a generator that does not exist"))
+    end
+    if gen["gen_status"] == 0
+        throw(ArgumentError("$(c) refers to a generator that is inactive"))
+    end
+    bus = gen["gen_bus"]
+    if !is_pv_bus(data["bus"][string(bus)])
+        throw(ArgumentError("$(c) needs a generator at a PV bus, bus $(bus) is not one"))
+    end
+    qmin, qmax = gen["qmin"], gen["qmax"]
+    if !(-Inf < qmin <= qmax < Inf)
+        throw(ArgumentError("$(c) needs finite qmin <= qmax, got $(qmin) and $(qmax)"))
+    end
+    return nothing
+end
+
+function check_control(data::AbstractDict, c::SwitchedShunt)
+    shunt = get(get(data, "shunt", Dict{String, Any}()), string(c.shunt), nothing)
+    if shunt === nothing
+        throw(ArgumentError("$(c) refers to a shunt that does not exist"))
+    end
+    if shunt["status"] == 0
+        throw(ArgumentError("$(c) refers to a shunt that is inactive"))
+    end
+    bus = shunt["shunt_bus"]
+    if !is_pq_bus(data["bus"][string(bus)]["bus_type"])
+        throw(ArgumentError("$(c) needs a shunt at a PQ bus, bus $(bus) is not one"))
+    end
+    return nothing
+end
+
+# Checks that no bus has two switched shunts. Both would hold the same voltage, and nothing
+# would decide how they share the work.
+function check_shunt_buses(data::AbstractDict, controls)
+    buses = [
+        data["shunt"][string(c.shunt)]["shunt_bus"] for c in controls if c isa SwitchedShunt
+    ]
+    for bus in unique(buses)
+        if count(==(bus), buses) > 1
+            throw(ArgumentError("bus $(bus) has more than one SwitchedShunt"))
+        end
+    end
+    return nothing
+end
+
+# Checks that at each bus either all active generators have ReactiveLimits or none do.
+#
+# Example: generators 2 and 3 are both at bus 5, and only 2 has limits. When 2 reaches its
+# limit, 3 supplies the rest without a limit and still holds the voltage. The limit of 2 then
+# never changes the voltage, so this is an error that asks for limits on 3 too.
+function check_limited_buses(data::AbstractDict, controls)
+    limited = Set(c.gen for c in controls if c isa ReactiveLimits)
+    buses = Set(data["gen"][string(id)]["gen_bus"] for id in limited)
+    for (id, gen) in data["gen"]
+        if gen["gen_status"] != 0 && gen["gen_bus"] in buses && !(parse(Int, id) in limited)
+            throw(
+                ArgumentError(
+                    "generator $(id) at bus $(gen["gen_bus"]) needs ReactiveLimits too, " *
+                        "because another generator at that bus has them",
+                ),
+            )
+        end
+    end
+    return nothing
 end
 
 # direct dispatch on case string
 PPF.PowerModelsBackend(filename::AbstractString; kwargs...) =
     PPF.PowerModelsBackend(PM.parse_file(filename); kwargs...)
+
+# One bus whose generators have reactive limits. Their limits are summed, because the bus has
+# one voltage. `slot` is the position in the solver vector x of the first unknown of the bus.
+#
+# That unknown is z = scale * s, with s the unknown of box_map. Past a limit s runs into the
+# hundreds while z changes by as much as the voltage, so z suits the step limit of the solver.
+struct LimitTerm
+    slot::Int
+    qmin::Float64
+    qmax::Float64
+    vset::Float64
+    scale::Float64
+end
+
+# One bus with a switched shunt, between its lowest and highest susceptance. The unknown in
+# `slot` is z = scale * s, as in LimitTerm. With bmin == bmax the shunt is fixed at one step.
+struct ShuntTerm
+    id::Int
+    steps::Vector{Float64}
+    slot::Int
+    bmin::Float64
+    bmax::Float64
+    vset::Float64
+    scale::Float64
+end
+
+const ControlTerm = Union{LimitTerm, ShuntTerm}
+
+box(t::LimitTerm) = (t.qmin, t.qmax)
+box(t::ShuntTerm) = (t.bmin, t.bmax)
+
+# The device value u and voltage v of the bus, with their derivatives in s. The device value
+# is the reactive output of the generators or the susceptance of the shunt.
+term_values(t::ControlTerm, x) =
+    PPF.box_map(box(t)..., t.vset, t.scale, 1, x[t.slot] / t.scale)
+
+# The reactive power the device delivers to its bus, and its derivative in s. A shunt delivers
+# u v^2, so it also changes with the voltage.
+reactive_power(::LimitTerm, u, du, v, dv) = u, du
+reactive_power(::ShuntTerm, u, du, v, dv) = u * v^2, du * v^2 + 2u * v * dv
+
+# The default scale is the inverse of the susceptance of the bus, which is about how much its
+# voltage changes per unit of reactive power.
+function term_scale(pf_data, i, method::NormalMap)
+    if method.scale === nothing
+        return 1 / abs(imag(pf_data.am.matrix[i, i]))
+    end
+    return method.scale
+end
+
+# One term per limited bus.
+function limit_terms(data, pf_data, controls, method)
+    gens = [data["gen"][string(c.gen)] for c in controls if c isa ReactiveLimits]
+    terms = LimitTerm[]
+    for bus in unique(gen["gen_bus"] for gen in gens)
+        at_bus = [gen for gen in gens if gen["gen_bus"] == bus]
+        i = pf_data.am.bus_to_idx[bus]
+        qmin = sum(gen["qmin"] for gen in at_bus)
+        qmax = sum(gen["qmax"] for gen in at_bus)
+        vset = data["bus"][string(bus)]["vm"]
+        push!(terms, LimitTerm(2i - 1, qmin, qmax, vset, term_scale(pf_data, i, method)))
+    end
+    return terms
+end
+
+# PowerModels puts shunts in its admittance matrix. The term of a switched shunt replaces that,
+# so its own susceptance is removed. This has to happen before instantiate_pf_data.
+function remove_switched_susceptance!(data, controls)
+    for c in controls
+        if c isa SwitchedShunt
+            data["shunt"][string(c.shunt)]["bs"] = 0.0
+        end
+    end
+    return data
+end
+
+# One term per switched shunt.
+function shunt_terms(data, pf_data, controls, method)
+    terms = ShuntTerm[]
+    for c in controls
+        if c isa SwitchedShunt
+            i = pf_data.am.bus_to_idx[data["shunt"][string(c.shunt)]["shunt_bus"]]
+            scale = term_scale(pf_data, i, method)
+            bmin, bmax = extrema(c.steps)
+            push!(terms, ShuntTerm(c.shunt, c.steps, 2i - 1, bmin, bmax, c.vset, scale))
+        end
+    end
+    return terms
+end
+
+with_range(t::ShuntTerm, bmin, bmax) =
+    ShuntTerm(t.id, t.steps, t.slot, bmin, bmax, t.vset, t.scale)
+
+# Gives each switched shunt its full range again, for the first solve of a sample. The wrapped
+# system reads the same vector `terms`, so it sees the change.
+function release_steps!(terms)
+    for (k, t) in enumerate(terms)
+        if t isa ShuntTerm
+            terms[k] = with_range(t, extrema(t.steps)...)
+        end
+    end
+    return terms
+end
+
+# Fixes each switched shunt at the step nearest to its susceptance in the solution x. Returns
+# whether that moved any shunt, in which case x is no longer a solution.
+function fix_steps!(terms, x)
+    moved = false
+    for (k, t) in enumerate(terms)
+        if t isa ShuntTerm
+            b = term_values(t, x)[1]
+            step = argmin(s -> abs(s - b), t.steps)
+            terms[k] = with_range(t, step, step)
+            moved = moved || step != b
+        end
+    end
+    return moved
+end
+
+# PowerModels then reads a voltage from x at the limited buses. The network data keeps its
+# bus types. This has to happen after instantiate_pf_data, which rejects generators at a PQ
+# bus, and before build_pf_system.
+function release_limited_buses!(pf_data, terms)
+    for t in terms
+        pf_data.bus_type_idx[(t.slot + 1) ÷ 2] = 1
+    end
+    return pf_data
+end
+
+# A limited bus starts at its setpoint, like a PV bus, with the reactive output in the network
+# data or the nearest limit.
+function start_value(t::LimitTerm, x0, pf_data)
+    bus = pf_data.am.idx_to_bus[(t.slot + 1) ÷ 2]
+    q = sum(gen["qg"] for gen in pf_data.bus_gens[bus])
+    return clamp(q, t.qmin, t.qmax)
+end
+
+# A shunt bus starts at the voltage it would have without the control, like the load buses
+# around it. Starting at the setpoint instead gives a large mismatch at a stiff bus, from which
+# the solver can fail or end at a solution with a very low voltage.
+start_value(t::ShuntTerm, x0, pf_data) =
+    PPF.box_slot(t.bmin, t.bmax, t.vset, t.scale, 1, x0[t.slot], clamp(0.0, t.bmin, t.bmax))
+
+function start_slots!(x0, pf_data, terms)
+    for t in terms
+        x0[t.slot] = t.scale * start_value(t, x0, pf_data)
+    end
+    return x0
+end
+
+# Copies x to v and replaces the unknown of each controlled bus by its voltage.
+function slot_voltages!(v, x, terms)
+    copyto!(v, x)
+    for t in terms
+        v[t.slot] = term_values(t, x)[3]
+    end
+    return v
+end
+
+# PowerModels sees a controlled bus as a plain load bus, so the reactive power of the device is
+# subtracted here from the reactive balance, which is the row after the slot.
+function add_control_residual!(F, x, terms)
+    for t in terms
+        q, _ = reactive_power(t, term_values(t, x)...)
+        F[t.slot + 1] -= q
+    end
+    return F
+end
+
+# Wraps the residual f! of PowerModels, which itself stays as it is.
+function controlled_residual(f!, terms, n)
+    v = Vector{Float64}(undef, n)
+    return function (F, x, p)
+        f!(F, slot_voltages!(v, x, terms), p)
+        add_control_residual!(F, x, terms)
+        return nothing
+    end
+end
+
+# Corrects the column of each controlled bus. PowerModels fills it with derivatives in the
+# voltage, so the chain rule multiplies it by dv/dz. The reactive power q of the device adds
+# -dq/dz to the reactive balance of the bus. Dividing by the scale turns ds into dz.
+#
+# A factor of zero is stored as a zero. The sparsity pattern stays the same when a device
+# reaches a limit.
+function add_control_jacobian!(J, x, terms)
+    for t in terms
+        u, du, v, dv = term_values(t, x)
+        _, dq = reactive_power(t, u, du, v, dv)
+        nonzeros(J)[nzrange(J, t.slot)] .*= dv / t.scale
+        J[t.slot + 1, t.slot] -= dq / t.scale
+    end
+    return J
+end
+
+# Wraps the Jacobian j! of PowerModels in the same way as the residual.
+function controlled_jacobian(j!, terms, n)
+    v = Vector{Float64}(undef, n)
+    return function (J, x, p)
+        j!(J, slot_voltages!(v, x, terms), p)
+        add_control_jacobian!(J, x, terms)
+        return nothing
+    end
+end
+
+# The system that the solver sees. It has the size and sparsity pattern of the one without
+# controls.
+function controlled_system(sys, terms)
+    n = length(sys.x0)
+    return PM.PowerFlowSystem(
+        controlled_residual(sys.f!, terms, n),
+        controlled_jacobian(sys.j!, terms, n),
+        sys.x0,
+        sys.p0,
+        sys.jac_prototype,
+    )
+end
 
 """
     PMState
@@ -99,6 +417,7 @@ mutable struct PMState{S, C, D}
     net_base::Vector{Float64}
     cold_start::Vector{Float64}
     slot_rows::Vector{Tuple{Int, Bool, Float64}}
+    terms::Vector{ControlTerm}
     solved::Bool
     flows::Union{Nothing, Dict{String, Any}}
     last_solution::Vector{Float64}
@@ -111,7 +430,7 @@ function slot_sign(field::ComponentField.T)
     return is_p, sign
 end
 
-function resolve_slot(work::Dict{String, Any}, ref::ComponentRef)
+function resolve_slot(work::Dict{String, Any}, ref::ComponentRef, limited_buses)
     if ref.field === ComponentField.Pd || ref.field === ComponentField.Qd
         table, buskey, statuskey = "load", "load_bus", "status"
     elseif ref.field === ComponentField.Pg
@@ -147,11 +466,12 @@ function resolve_slot(work::Dict{String, Any}, ref::ComponentRef)
                 "the network, so the value would be silently ignored.",
         ),
     )
-    if ref.field === ComponentField.Qd && is_pv_bus(bus)
+    if ref.field === ComponentField.Qd && is_pv_bus(bus) && !(busid in limited_buses)
         throw(
             ArgumentError(
                 "cannot assign reactive load at PV bus $(busid). The voltage setpoint " *
-                    "absorbs it, so the value would be silently ignored.",
+                    "absorbs it, so the value would be silently ignored. It is " *
+                    "allowed when the generators at the bus have ReactiveLimits.",
             ),
         )
     end
@@ -165,11 +485,12 @@ field_key(f::ComponentField.T) =
 # Maps each assignment to its slot in the solver's parameter vector: the internal bus
 # index, whether it is active or reactive, and its sign. Also returns each assigned
 # component's original value, which fixed_injections needs.
-function map_slots(work, pf_data, refs)
+function map_slots(work, pf_data, refs, limits)
+    limited_buses = Set(pf_data.am.idx_to_bus[(t.slot + 1) ÷ 2] for t in limits)
     slot_rows = Vector{Tuple{Int, Bool, Float64}}(undef, length(refs))
     originals = Vector{Float64}(undef, length(refs))
     for (j, ref) in enumerate(refs)
-        busid, originals[j] = resolve_slot(work, ref)
+        busid, originals[j] = resolve_slot(work, ref, limited_buses)
         is_p, sign = slot_sign(ref.field)
         slot_rows[j] = (pf_data.am.bus_to_idx[busid], is_p, sign)
     end
@@ -194,12 +515,21 @@ end
 
 function PPF.init_state(b::PowerModelsBackend, refs::AbstractVector{ComponentRef})
     work = deepcopy(b.data)
+    remove_switched_susceptance!(work, b.controls)
 
     # write injections into the parameter vector
     pf_data = PM.instantiate_pf_data(work)
+    limits = limit_terms(work, pf_data, b.controls, b.control_method)
+    release_limited_buses!(pf_data, limits)
     sys = PM.build_pf_system(pf_data)
+    shunts = shunt_terms(work, pf_data, b.controls, b.control_method)
+    terms = ControlTerm[limits; shunts]
+    if !isempty(terms)
+        start_slots!(sys.x0, pf_data, terms)
+        sys = controlled_system(sys, terms)
+    end
 
-    slot_rows, originals = map_slots(work, pf_data, refs)
+    slot_rows, originals = map_slots(work, pf_data, refs, limits)
     net_base = fixed_injections(sys.p0, slot_rows, originals)
     cache = PM._init_nl(sys, b.alg; b.solver_kwargs...)
 
@@ -211,6 +541,7 @@ function PPF.init_state(b::PowerModelsBackend, refs::AbstractVector{ComponentRef
         net_base,
         copy(sys.x0),   # cold_start
         slot_rows,
+        terms,
         false,
         nothing,
         copy(sys.x0),   # last_solution, only read once has_solution is true
@@ -257,7 +588,8 @@ function PPF.set_injections!(
     return state
 end
 
-# PQ buses read vm and va from the solution vector
+# x holds the solution, with a voltage at each controlled bus
+# PQ buses and controlled buses read vm and va from it
 # PV buses read va only and keep their setpoint magnitude
 # the slack keeps both its setpoint and a zero angle
 function write_solution!(state::PMState, x::AbstractVector{Float64})
@@ -275,7 +607,27 @@ function write_solution!(state::PMState, x::AbstractVector{Float64})
             bus["va"] = 0.0
         end
     end
+    for t in state.terms
+        if t isa ShuntTerm
+            data["shunt"][string(t.id)]["bs"] = t.bmin
+        end
+    end
     return data
+end
+
+# Solves from the start in sys.x0. Switched shunts first take any value in their range. They are
+# then fixed at their nearest step, and the system is solved again from the first solution if
+# that moved a shunt. Returns the solution and the iterations of both solves.
+function solve_controlled!(state::PMState, b::PowerModelsBackend)
+    release_steps!(state.terms)
+    sol = PM._solve_nl!(state.cache, state.sys, b.alg; b.solver_kwargs...)
+    iterations = sol.iterations
+    if sol.converged && fix_steps!(state.terms, sol.x)
+        copyto!(state.sys.x0, sol.x)
+        sol = PM._solve_nl!(state.cache, state.sys, b.alg; b.solver_kwargs...)
+        iterations += sol.iterations
+    end
+    return sol, iterations
 end
 
 function PPF.solve!(state::PMState, b::PowerModelsBackend; warmstart = nothing)
@@ -299,14 +651,15 @@ function PPF.solve!(state::PMState, b::PowerModelsBackend; warmstart = nothing)
             copyto!(state.sys.x0, warmstart.last_solution)
         end
 
-        sol = PM._solve_nl!(state.cache, state.sys, b.alg; b.solver_kwargs...)
+        sol, iterations = solve_controlled!(state, b)
         if sol.converged
-            # sol.x is the converged solver state, voltages and PV and slack unknowns
+            # sol.x is the converged solver state, voltages and PV and slack unknowns. It is
+            # kept as it is for warm starts, and controlled buses are read as voltages
             copyto!(state.last_solution, sol.x)
             state.has_solution = true
-            write_solution!(state, sol.x)
+            write_solution!(state, slot_voltages!(similar(sol.x), sol.x, state.terms))
         end
-        SolveInfo(sol.converged, sol.iterations, sol.residual_norm)
+        SolveInfo(sol.converged, iterations, sol.residual_norm)
     catch err
         # Divergences are recorded
         err isa InterruptException && rethrow()
@@ -357,6 +710,32 @@ end
 function PPF.extract(s::PMState, b::PowerModelsBackend, q::BranchReactivePower)
     flow, at_from = branch_flow(s, b, q.from, q.to)
     return Float64(at_from ? flow["qf"] : flow["qt"])
+end
+
+# The output of the bus is split so that each generator uses the same fraction of its range.
+function PPF.extract(s::PMState, b::PowerModelsBackend, q::GeneratorReactivePower)
+    if !(ReactiveLimits(q.gen) in b.controls)
+        throw(ArgumentError("$(q) needs ReactiveLimits on generator $(q.gen)"))
+    end
+    gen = s.data["gen"][string(q.gen)]
+    slot = 2 * s.pf_data.am.bus_to_idx[gen["gen_bus"]] - 1
+    t = s.terms[findfirst(t -> t.slot == slot, s.terms)]::LimitTerm
+    u = term_values(t, s.last_solution)[1]
+    if t.qmin == t.qmax
+        return Float64(gen["qmin"])
+    end
+    fraction = (u - t.qmin) / (t.qmax - t.qmin)
+    # this form is exact at both limits
+    return Float64((1 - fraction) * gen["qmin"] + fraction * gen["qmax"])
+end
+
+# write_solution! puts the step of a switched shunt in the network data
+function PPF.extract(s::PMState, ::PowerModelsBackend, q::ShuntSusceptance)
+    shunt = get(get(s.data, "shunt", Dict{String, Any}()), string(q.shunt), nothing)
+    if shunt === nothing
+        throw(ArgumentError("$(q) refers to a shunt that does not exist"))
+    end
+    return Float64(shunt["bs"])
 end
 
 function solved_label(s::PMState)

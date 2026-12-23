@@ -9,6 +9,7 @@ using Random: Random, AbstractRNG, randperm
 
 using CommonSolve: CommonSolve, solve, solve!
 
+include("controls.jl")
 include("backend_interface.jl")
 include("qoi.jl")
 include("transform.jl")
@@ -31,9 +32,14 @@ export supports_warmstart, linearize
 # Backends
 export PowerModelsBackend
 
+# Voltage controls
+export AbstractControl, ReactiveLimits, SwitchedShunt
+export AbstractControlMethod, NormalMap
+
 # Quantities of interest
 export AbstractQoI, VoltageMagnitude, VoltageAngle
-export BranchActivePower, BranchReactivePower, ViolationEvent, OverHorizon
+export BranchActivePower, BranchReactivePower, GeneratorReactivePower
+export ShuntSusceptance, ViolationEvent, OverHorizon
 
 # Uncertainty models
 export AbstractTransform, IdentityTransform, AffineTransform

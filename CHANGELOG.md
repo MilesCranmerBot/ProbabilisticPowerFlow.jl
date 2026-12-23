@@ -48,6 +48,12 @@ and this project adheres to [Semantic Versioning].
 - `qoi_paths`, the values at every timestep, stored with `paths = true` in `solve`.
 - `EmpiricalMarginal`, a marginal distribution from measured values.
 - `AbstractUncertaintyModel`, the supertype of `UncertaintyModel` and `TemporalModel`.
+- `ReactiveLimits` keeps the reactive power of a generator within its limits. Pass it as
+  `controls` to `PowerModelsBackend`. The limits are solved inside the Newton iterations with
+  `NormalMap`, without an outer loop.
+- `GeneratorReactivePower`, a quantity of interest for generators with `ReactiveLimits`.
+- `SwitchedShunt`, a shunt that holds the voltage at its bus in discrete steps, and
+  `ShuntSusceptance` to read the step it ended on.
 - Performance benchmarks in `benchmark/`, run with AirspeedVelocity.jl locally and on
   pull requests.
 

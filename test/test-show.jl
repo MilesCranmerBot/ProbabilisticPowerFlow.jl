@@ -53,6 +53,8 @@ end
 
     @test line(ViolationEvent(VoltageMagnitude(5), 0.95, 1.05)) ==
         "ViolationEvent(VoltageMagnitude(5), 0.95, 1.05)"
+    @test line(GeneratorReactivePower(2)) == "GeneratorReactivePower(2)"
+    @test line(ShuntSusceptance(2)) == "ShuntSusceptance(2)"
     @test line(OverHorizon(maximum, VoltageMagnitude(5))) ==
         "OverHorizon(maximum, VoltageMagnitude(5))"
     @test startswith(line(GermVariable("a", Normal())), "GermVariable(\"a\", ")
@@ -118,7 +120,7 @@ end
     text = tree(backend)
     @test startswith(text, "PowerModelsBackend\n├ network: case5\n│ ├ buses: 5")
     @test occursin("│ ├ branches: 7", text)
-    @test endswith(text, "└ algorithm: NativeNewton")
+    @test endswith(text, "├ algorithm: NativeNewton\n└ controls: 0")
 
     state = init_state(backend, [ref])
     @test line(state) == "PMState(5 buses, 1 injection slots, unsolved)"

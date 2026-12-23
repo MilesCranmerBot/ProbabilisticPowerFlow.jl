@@ -165,8 +165,10 @@ will use this if implemented. Otherwise, a finite-difference fallback can be use
 function linearize end
 
 """
-    PowerModelsBackend(data; alg = PowerModels.NativeNewton(), solver_kwargs = (;))
-    PowerModelsBackend(filename; alg = PowerModels.NativeNewton(), solver_kwargs = (;))
+    PowerModelsBackend(data; alg = PowerModels.NativeNewton(), solver_kwargs = (;),
+                       controls = AbstractControl[], control_method = NormalMap())
+    PowerModelsBackend(filename; alg = PowerModels.NativeNewton(), solver_kwargs = (;),
+                       controls = AbstractControl[], control_method = NormalMap())
 
 An [`AbstractPFBackend`](@ref) solving the AC power flow with
 [PowerModels.jl](https://github.com/lanl-ansi/PowerModels.jl).
@@ -187,9 +189,13 @@ pays off.
 `(abstol = 1.0e-10, maxiters = 20)` for a NonlinearSolve algorithm. `NativeNewton` takes no
 keywords and is configured through its own constructor.
 
+`controls` lists the voltage controls, [`ReactiveLimits`](@ref) and [`SwitchedShunt`](@ref),
+and `control_method` says how they are solved. The controls are checked against the network data on construction.
+When one generator at a bus has reactive limits, every active generator at that bus needs them.
+
 Only quantities `Pd` and `Qd` on loads and `Pg` on generators can be assigned. Anything
-else is rejected by [`init_state`](@ref). This includes `Qd` at a PV bus, and any
-assignment at the slack bus.
+else is rejected by [`init_state`](@ref). This includes any assignment at the slack bus, and
+`Qd` at a PV bus unless its generators have [`ReactiveLimits`](@ref).
 
 ```julia
 using ProbabilisticPowerFlow, PowerModels
@@ -201,11 +207,13 @@ info = solve!(state, backend)
 extract(state, backend, VoltageMagnitude(3))
 ```
 """
-struct PowerModelsBackend{A, K <: NamedTuple} <: AbstractPFBackend
+struct PowerModelsBackend{A, K <: NamedTuple, M <: AbstractControlMethod} <: AbstractPFBackend
     data::Dict{String, Any}
     alg::A
     # keywords passed on to PowerModels._solve_nl
     solver_kwargs::K
+    controls::Vector{AbstractControl}
+    control_method::M
     # bus pair to branch id and whether the pair is read at the branch's from end
     branch_lookup::Dict{Tuple{Int, Int}, Tuple{String, Bool}}
     # bus pairs joined by parallel branches

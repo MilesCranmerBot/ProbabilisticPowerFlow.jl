@@ -56,6 +56,11 @@ Base.show(io::IO, q::Union{VoltageMagnitude, VoltageAngle}) =
 Base.show(io::IO, q::Union{BranchActivePower, BranchReactivePower}) =
     print(io, nameof(typeof(q)), "(", q.from, ", ", q.to, ")")
 
+Base.show(io::IO, q::GeneratorReactivePower) =
+    print(io, "GeneratorReactivePower(", q.gen, ")")
+
+Base.show(io::IO, q::ShuntSusceptance) = print(io, "ShuntSusceptance(", q.shunt, ")")
+
 Base.show(io::IO, v::ViolationEvent) =
     print(io, "ViolationEvent(", v.qoi, ", ", v.lo, ", ", v.hi, ")")
 
@@ -152,6 +157,7 @@ Base.show(io::IO, ::MIME"text/plain", b::PowerModelsBackend) = show_tree(
     [
         "network: $(get(b.data, "name", "unnamed"))" => network_counts(b.data),
         "algorithm: $(nameof(typeof(b.alg)))",
+        "controls: $(length(b.controls))",
     ],
 )
 
